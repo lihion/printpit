@@ -53,7 +53,7 @@ type Manager struct {
 	bus      *events.Bus
 	idle     time.Duration
 	logger   *slog.Logger
-	// responder répond aux requêtes d'état ; nil = aucune réponse écrite.
+	// responder répond aux requêtes d'état (NewStatusResponder) ; nil = aucune réponse écrite.
 	responder StatusResponder
 
 	mu        sync.Mutex
@@ -85,6 +85,7 @@ func NewManager(printers *printer.Service, jobs *job.Service, bus *events.Bus, i
 		errs:      map[string]string{},
 		queries:   map[string]*atomic.Int64{},
 		conns:     map[net.Conn]struct{}{},
+		responder: NewStatusResponder(),
 	}
 }
 

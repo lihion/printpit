@@ -322,3 +322,90 @@ func TestRunShutdownWithChattyClient(t *testing.T) {
 	require.NotEmpty(t, b)
 	assert.Equal(t, strings.Repeat("A", len(b)), string(b))
 }
+
+func TestRawRespondsToStatusQueries(t *testing.T) {
+	port := freePort(t)
+	e := newEnv(t, map[string]int{"zebra": port})
+	e.waitListening(t, "zebra")
+
+	c := dial(t, port)
+	_, err := c.Write([]byte("~HI"))
+	require.NoError(t, err)
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 128)
+	n, err := c.Read(buf)
+	require.NoError(t, err)
+	assert.Equal(t, "\x02ZD421-203dpi,V84.20.18Z,8,8192KB\x03\r\n", string(buf[:n]))
+}
+
+func TestRawPersistentStatusPollingIsNotJob(t *testing.T) {
+	port := freePort(t)
+	e := newEnv(t, map[string]int{"zebra": port})
+	e.waitListening(t, "zebra")
+
+	c := dial(t, port)
+	const polls = 2000 // 6 Kio d'abord, puis > 8 Kio cumulés
+	go func() {
+		for range polls {
+			if _, err := c.Write([]byte("~HS")); err != nil {
+				return
+			}
+		}
+	}()
+	// Chaque requête produit 3 lignes de réponse : on les lit toutes.
+	want := polls * len("\x02030,0,0,1218,000,0,0,0,000,0,0,0\x03\r\n\x02000,0,0,0,0,2,6,0,00000000,1,000\x03\r\n\x021234,0\x03\r\n")
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got, err := io.ReadAtLeast(c, make([]byte, want), want)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+	require.NoError(t, c.Close())
+
+	require.Eventually(t, func() bool { return e.mgr.Status("zebra").StatusQueries == 1 }, 2*time.Second, 10*time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
+	jobs, _, err := e.jobs.List(context.Background(), job.Filter{})
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+}
+
+func TestRawStatusThenLabelKeepsLabel(t *testing.T) {
+	port := freePort(t)
+	e := newEnv(t, map[string]int{"zebra": port})
+	e.waitListening(t, "zebra")
+
+	c := dial(t, port)
+	_, err := c.Write([]byte("~HS"))
+	require.NoError(t, err)
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = io.ReadAtLeast(c, make([]byte, 10), 10)
+	require.NoError(t, err)
+	_, err = c.Write([]byte("^XA^FDok^FS^XZ"))
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+
+	jobs := e.waitJobs(t, 1)
+	require.Len(t, jobs, 1)
+	assert.Contains(t, e.rawOf(t, jobs[0]), "^XA^FDok^FS^XZ")
+}
+
+func TestRawStatusReflectsLiveFault(t *testing.T) {
+	port := freePort(t)
+	e := newEnv(t, map[string]int{"zebra": port})
+	e.waitListening(t, "zebra")
+
+	c := dial(t, port)
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 256)
+	_, err := c.Write([]byte("~HS"))
+	require.NoError(t, err)
+	n, err := c.Read(buf)
+	require.NoError(t, err)
+	assert.Contains(t, string(buf[:n]), "\x02030,0,0,")
+
+	_, err = e.printers.SetFault(context.Background(), "zebra", printer.Fault{Type: printer.FaultMediaEmpty})
+	require.NoError(t, err)
+	_, err = c.Write([]byte("~HS"))
+	require.NoError(t, err)
+	n, err = c.Read(buf)
+	require.NoError(t, err)
+	assert.Contains(t, string(buf[:n]), "\x02030,1,0,")
+}

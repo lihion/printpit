@@ -1,6 +1,7 @@
 package raw
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -93,6 +94,10 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 		n, err := conn.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
+			// État courant : une panne posée en cours de connexion doit se refléter.
+			if cur, found := m.printers.Get(slug); found {
+				p = cur
+			}
 			if m.responder != nil {
 				if resp := m.responder.Respond(p, &st, chunk); len(resp) > 0 {
 					_ = conn.SetWriteDeadline(time.Now().Add(m.idle))
@@ -109,6 +114,16 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 				}
 			default:
 				pending = append(pending, chunk...)
+				// Requêtes d'état complètes seules (sondage d'un WMS sur une
+				// connexion persistante) : on les écarte au lieu de laisser le
+				// préfixe grossir jusqu'à devenir un faux travail. Une requête
+				// coupée en fin de tampon est conservée pour la suite.
+				if keep := partialQueryTail(p.Kind, pending); len(pending) > keep {
+					body := pending[:len(pending)-keep]
+					if len(bytes.TrimSpace(body)) > 0 && detect.OnlyStatusQueries(body, p.Kind) {
+						pending = append([]byte(nil), pending[len(pending)-keep:]...)
+					}
+				}
 				if len(pending) >= decisionSize &&
 					(len(pending) >= maxStatusBuffer || !detect.OnlyStatusQueries(pending, p.Kind)) {
 					start()
