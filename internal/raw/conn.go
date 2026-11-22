@@ -1,0 +1,164 @@
+package raw
+
+import (
+	"context"
+	"io"
+	"net"
+	"time"
+
+	"github.com/printpit/printpit/internal/detect"
+	"github.com/printpit/printpit/internal/job"
+	"github.com/printpit/printpit/internal/printer"
+)
+
+const (
+	// decisionSize : taille du préfixe mémorisé avant de décider si la connexion
+	// est un travail ou de simples requêtes d'état (évite de prendre une requête
+	// coupée en deux lectures pour un travail).
+	decisionSize = 8 << 10
+	// maxStatusBuffer borne le tampon quand il ne contient que des requêtes d'état.
+	maxStatusBuffer = 1 << 20
+	readChunk       = 32 << 10
+)
+
+// resetConn ferme la connexion par un RST (SetLinger(0)).
+func resetConn(conn net.Conn) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0)
+	}
+	_ = conn.Close()
+}
+
+// ingestRun représente un Ingest en cours alimenté par un io.Pipe.
+type ingestRun struct {
+	pw   *io.PipeWriter
+	done chan struct{}
+	job  job.Job
+	err  error
+}
+
+// handle traite une connexion : pannes, lecture, réponses d'état puis capture.
+//
+// Le corps est transmis en flux à Ingest (io.Pipe) pour que la limite de taille
+// soit appliquée par le service de travaux. Ingest est démarré paresseusement :
+// seuls les 8 Kio de tête sont gardés en mémoire pour décider si la connexion
+// ne contient que des requêtes d'état (auquel cas aucun travail n'est créé).
+func (m *Manager) handle(slug string, conn net.Conn) {
+	p, ok := m.printers.Get(slug)
+	if !ok {
+		return
+	}
+
+	var fault *printer.Fault // panne déjà consommée
+	if f := p.Fault; f != nil {
+		switch {
+		case f.Type == printer.FaultOffline:
+			if f.Once {
+				m.printers.ConsumeFault(slug)
+			}
+			resetConn(conn)
+			return
+		case f.Type == printer.FaultSlow:
+			if f.Once {
+				fault = m.printers.ConsumeFault(slug)
+			}
+			select {
+			case <-time.After(time.Duration(f.DelayMS) * time.Millisecond):
+			case <-m.ctx.Done():
+			}
+		}
+	}
+
+	var (
+		st      ConnState
+		pending []byte
+		run     *ingestRun
+		buf     = make([]byte, readChunk)
+	)
+	start := func() {
+		if fault == nil {
+			fault = m.printers.ConsumeFault(slug)
+		}
+		run = m.startIngest(slug, conn, fault)
+		_, _ = run.pw.Write(pending)
+		pending = nil
+	}
+
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(m.idle))
+		n, err := conn.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if m.responder != nil {
+				if resp := m.responder.Respond(p, &st, chunk); len(resp) > 0 {
+					_ = conn.SetWriteDeadline(time.Now().Add(m.idle))
+					if _, werr := conn.Write(resp); werr != nil {
+						err = werr
+					}
+				}
+			}
+			switch {
+			case run != nil:
+				if _, werr := run.pw.Write(chunk); werr != nil {
+					// Ingest s'est arrêté (erreur) : inutile de lire davantage.
+					err = werr
+				}
+			default:
+				pending = append(pending, chunk...)
+				if len(pending) >= decisionSize &&
+					(len(pending) >= maxStatusBuffer || !detect.OnlyStatusQueries(pending, p.Kind)) {
+					start()
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+
+	if run == nil {
+		if detect.OnlyStatusQueries(pending, p.Kind) {
+			m.counter(slug).Add(1)
+			return
+		}
+		start()
+	}
+	run.pw.Close()
+	<-run.done
+	m.report(slug, run)
+}
+
+// startIngest lance Ingest dans une goroutine, alimenté par un pipe.
+func (m *Manager) startIngest(slug string, conn net.Conn, fault *printer.Fault) *ingestRun {
+	pr, pw := io.Pipe()
+	run := &ingestRun{pw: pw, done: make(chan struct{})}
+	addr := conn.RemoteAddr().String()
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		addr = host
+	}
+	go func() {
+		defer close(run.done)
+		// Contexte détaché : les octets reçus doivent être conservés même à l'arrêt.
+		run.job, run.err = m.jobs.Ingest(context.WithoutCancel(m.ctx), job.IngestRequest{
+			PrinterSlug: slug,
+			Protocol:    "raw",
+			ClientAddr:  addr,
+			Body:        pr,
+			Fault:       fault,
+		})
+		// Débloque l'écrivain si Ingest s'arrête avant la fin du flux.
+		_ = pr.CloseWithError(io.ErrClosedPipe)
+	}()
+	return run
+}
+
+// report journalise le résultat d'une capture ; un travail avec ID est capturé
+// même si une étape suivante a échoué.
+func (m *Manager) report(slug string, run *ingestRun) {
+	switch {
+	case run.err != nil && run.job.ID != "":
+		m.logger.Error("travail Raw capturé mais suivi en échec", "slug", slug, "job", run.job.ID, "err", run.err)
+	case run.err != nil:
+		m.logger.Error("capture Raw en échec", "slug", slug, "err", run.err)
+	}
+}
