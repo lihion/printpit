@@ -439,3 +439,99 @@ func TestRawReceiptStatusThenTextKeepsLF(t *testing.T) {
 	jobs := e.waitJobs(t, 1)
 	assert.Contains(t, e.rawOf(t, jobs[0]), "\nBonjour\n")
 }
+
+// http-500 est sans objet en Raw : le travail est capturé et la panne n'est pas consommée.
+func TestRawHTTP500IsIgnored(t *testing.T) {
+	port := freePort(t)
+	e := newEnv(t, map[string]int{"zebra": port})
+	e.waitListening(t, "zebra")
+	_, err := e.printers.SetFault(context.Background(), "zebra", printer.Fault{Type: printer.FaultHTTP500, Once: true})
+	require.NoError(t, err)
+
+	c := dial(t, port)
+	_, err = c.Write([]byte("^XA^FDok^FS^XZ"))
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+
+	jobs := e.waitJobs(t, 1)
+	assert.Equal(t, job.StatusCompleted, jobs[0].Status)
+	p, _ := e.printers.Get("zebra")
+	require.NotNil(t, p.Fault)
+	assert.Equal(t, printer.FaultHTTP500, p.Fault.Type)
+}
+
+// slow « once » : une connexion d'état seule est retardée mais ne consomme pas la panne ;
+// la connexion portant un travail la consomme.
+func TestRawSlowOnceNotConsumedByStatusOnly(t *testing.T) {
+	port := freePort(t)
+	e := newEnv(t, map[string]int{"zebra": port})
+	e.waitListening(t, "zebra")
+	_, err := e.printers.SetFault(context.Background(), "zebra", printer.Fault{Type: printer.FaultSlow, Once: true, DelayMS: 50})
+	require.NoError(t, err)
+
+	c := dial(t, port)
+	_, err = c.Write([]byte("~HS"))
+	require.NoError(t, err)
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = io.ReadAtLeast(c, make([]byte, 10), 10)
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+	require.Eventually(t, func() bool { return e.mgr.Status("zebra").StatusQueries == 1 }, 2*time.Second, 10*time.Millisecond)
+	p, _ := e.printers.Get("zebra")
+	require.NotNil(t, p.Fault, "la panne ne doit pas être consommée par une connexion d'état")
+
+	c2 := dial(t, port)
+	_, err = c2.Write([]byte("^XA^FDok^FS^XZ"))
+	require.NoError(t, err)
+	require.NoError(t, c2.Close())
+	e.waitJobs(t, 1)
+	require.Eventually(t, func() bool {
+		p, _ := e.printers.Get("zebra")
+		return p.Fault == nil
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+// À l'arrêt, les octets déjà reçus par le noyau mais pas encore lus sont capturés.
+func TestRawShutdownDrainsBufferedBytes(t *testing.T) {
+	port := freePort(t)
+	st, err := store.Open(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	bus := events.NewBus()
+	ps := printer.NewService(st, bus)
+	require.NoError(t, ps.Load(context.Background()))
+	p := printer.Presets()[1].Printer
+	p.Slug, p.Name = "zebra", "zebra"
+	p.Raw = printer.RawConfig{Enabled: true, Port: port}
+	_, err = ps.Create(context.Background(), p)
+	require.NoError(t, err)
+	// Le retard à l'acceptation garde le gestionnaire hors de Read pendant que les octets arrivent.
+	_, err = ps.SetFault(context.Background(), "zebra", printer.Fault{Type: printer.FaultSlow, DelayMS: 5000})
+	require.NoError(t, err)
+	js := job.NewService(st, ps, bus, 1<<20, time.Now)
+	mgr := raw.NewManager(ps, js, bus, testIdle, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = mgr.Run(ctx); close(done) }()
+	require.Eventually(t, func() bool { return mgr.Status("zebra").Listening }, 2*time.Second, 10*time.Millisecond)
+
+	c := dial(t, port)
+	_, err = c.Write([]byte("^XA^FDtampon^FS^XZ"))
+	require.NoError(t, err)
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run ne s'arrête pas")
+	}
+
+	jobs, _, err := js.List(context.Background(), job.Filter{})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	rc, err := st.OpenRaw(jobs[0].ID)
+	require.NoError(t, err)
+	defer rc.Close()
+	b, _ := io.ReadAll(rc)
+	assert.Equal(t, "^XA^FDtampon^FS^XZ", string(b))
+}

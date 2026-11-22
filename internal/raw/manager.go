@@ -68,6 +68,25 @@ type Manager struct {
 	connMu   sync.Mutex
 	conns    map[net.Conn]struct{}
 	stopping bool
+	// stopAt : échéance de lecture absolue fixée à l'arrêt (laisse le temps de
+	// vider les octets déjà reçus sans permettre à un client bavard de prolonger l'arrêt).
+	stopAt time.Time
+}
+
+// shutdownGrace est le délai laissé aux lectures en cours, à l'arrêt, pour
+// consommer ce qui est déjà dans le tampon noyau (variable : abaissée par les tests).
+var shutdownGrace = 100 * time.Millisecond
+
+// readDeadline retourne l'échéance de la prochaine lecture : le délai
+// d'inactivité, ramené à l'échéance d'arrêt une fois l'arrêt demandé.
+func (m *Manager) readDeadline() time.Time {
+	d := time.Now().Add(m.idle)
+	m.connMu.Lock()
+	defer m.connMu.Unlock()
+	if m.stopping && m.stopAt.Before(d) {
+		d = m.stopAt
+	}
+	return d
 }
 
 // NewManager crée un gestionnaire ; idle est le délai sans octet qui termine un travail.
@@ -205,15 +224,16 @@ func (m *Manager) closeAll() {
 }
 
 // shutdown ferme les listeners puis force la fin des lectures en cours (comme
-// un délai d'inactivité : les octets déjà reçus sont tout de même capturés)
+// un délai d'inactivité, après une brève grâce : les octets déjà reçus sont tout de même capturés)
 // et attend la fin des connexions.
 func (m *Manager) shutdown(stop context.CancelFunc) {
 	stop()
 	m.closeAll()
 	m.connMu.Lock()
 	m.stopping = true
+	m.stopAt = time.Now().Add(shutdownGrace)
 	for c := range m.conns {
-		_ = c.SetReadDeadline(time.Now())
+		_ = c.SetReadDeadline(m.stopAt)
 	}
 	m.connMu.Unlock()
 	m.wg.Wait()
@@ -225,7 +245,7 @@ func (m *Manager) track(c net.Conn) {
 	defer m.connMu.Unlock()
 	m.conns[c] = struct{}{}
 	if m.stopping {
-		_ = c.SetReadDeadline(time.Now())
+		_ = c.SetReadDeadline(m.stopAt)
 	}
 }
 

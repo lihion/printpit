@@ -73,7 +73,6 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 		return
 	}
 
-	var fault *printer.Fault // panne déjà consommée
 	if f := p.Fault; f != nil {
 		switch {
 		case f.Type == printer.FaultOffline:
@@ -83,9 +82,8 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 			resetConn(conn)
 			return
 		case f.Type == printer.FaultSlow:
-			if f.Once {
-				fault = m.printers.ConsumeFault(slug)
-			}
+			// Retard seulement : la panne « once » n'est consommée qu'à la
+			// création d'un vrai travail (start), pas par une connexion d'état seule.
 			select {
 			case <-time.After(time.Duration(f.DelayMS) * time.Millisecond):
 			case <-m.ctx.Done():
@@ -100,20 +98,14 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 		buf     = make([]byte, readChunk)
 	)
 	start := func() {
-		if fault == nil {
-			fault = m.printers.ConsumeFault(slug)
-		}
-		run = m.startIngest(slug, conn, fault)
+		run = m.startIngest(slug, conn, m.consumeFault(slug))
 		_, _ = run.pw.Write(pending)
 		pending = nil
 	}
 
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(m.idle))
-		if m.ctx.Err() != nil {
-			// Arrêt demandé entre-temps : ne pas écraser l'interruption posée par shutdown.
-			_ = conn.SetReadDeadline(time.Now())
-		}
+		// À l'arrêt, l'échéance est ramenée à celle posée par shutdown.
+		_ = conn.SetReadDeadline(m.readDeadline())
 		n, err := conn.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
@@ -168,6 +160,15 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 	run.pw.Close()
 	<-run.done
 	m.report(slug, run)
+}
+
+// consumeFault retourne la panne à appliquer au travail qui démarre (consommée
+// si « once »). http-500 est sans objet en Raw : ni effet ni consommation.
+func (m *Manager) consumeFault(slug string) *printer.Fault {
+	if cur, ok := m.printers.Get(slug); ok && cur.Fault != nil && cur.Fault.Type == printer.FaultHTTP500 {
+		return nil
+	}
+	return m.printers.ConsumeFault(slug)
 }
 
 // startIngest lance Ingest dans une goroutine, alimenté par un pipe.
