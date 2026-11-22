@@ -302,3 +302,8 @@ func (s *Service) DeleteAll(ctx context.Context) error {
 	s.bus.Publish(events.Event{Type: events.JobsCleared})
 	return nil
 }
+
+// OpenRaw ouvre le blob brut conservé d'un travail ; à fermer par l'appelant.
+func (s *Service) OpenRaw(id string) (io.ReadCloser, error) {
+	return s.store.OpenRaw(id)
+}

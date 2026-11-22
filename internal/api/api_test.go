@@ -1,0 +1,290 @@
+package api
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/printpit/printpit/internal/events"
+	"github.com/printpit/printpit/internal/job"
+	"github.com/printpit/printpit/internal/printer"
+	"github.com/printpit/printpit/internal/store"
+)
+
+type env struct {
+	srv  *httptest.Server
+	deps Deps
+}
+
+func newEnv(t *testing.T, user, pass string, ui http.Handler) *env {
+	t.Helper()
+	st, err := store.Open(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	bus := events.NewBus()
+	ps := printer.NewService(st, bus)
+	require.NoError(t, ps.Load(context.Background()))
+	js := job.NewService(st, ps, bus, 1<<20, time.Now)
+	deps := Deps{Printers: ps, Jobs: js, Bus: bus, AuthUser: user, AuthPass: pass, Variant: "latest"}
+	srv := httptest.NewServer(NewServer(deps, ui))
+	t.Cleanup(srv.Close)
+	return &env{srv: srv, deps: deps}
+}
+
+func (e *env) do(t *testing.T, method, path, body string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp, b
+}
+
+func (e *env) createZebra(t *testing.T, slug string, port int) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"preset": "zebra-zd421-203",
+		"slug":   slug,
+		"raw":    map[string]any{"enabled": true, "port": port},
+	})
+	resp, b := e.do(t, "POST", "/api/v1/printers", string(body))
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(b))
+}
+
+func (e *env) ingest(t *testing.T, slug, body string) job.Job {
+	t.Helper()
+	j, err := e.deps.Jobs.Ingest(context.Background(), job.IngestRequest{
+		PrinterSlug: slug, Protocol: "raw", ClientAddr: "127.0.0.1:1", Body: strings.NewReader(body),
+	})
+	require.NoError(t, err)
+	return j
+}
+
+func TestHealthNoAuth(t *testing.T) {
+	e := newEnv(t, "u", "p", nil)
+	resp, b := e.do(t, "GET", "/api/v1/health", "")
+	assert.Equal(t, 200, resp.StatusCode)
+	assert.JSONEq(t, `{"status":"ok","variant":"latest"}`, string(b))
+}
+
+func TestAuthRequired(t *testing.T) {
+	e := newEnv(t, "u", "p", nil)
+	resp, _ := e.do(t, "GET", "/api/v1/printers", "")
+	assert.Equal(t, 401, resp.StatusCode)
+	assert.Equal(t, `Basic realm="printpit"`, resp.Header.Get("WWW-Authenticate"))
+
+	req, _ := http.NewRequest("GET", e.srv.URL+"/api/v1/printers", nil)
+	req.SetBasicAuth("u", "p")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+
+	req.SetBasicAuth("u", "bad")
+	resp, err = http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, 401, resp.StatusCode)
+}
+
+func TestCreateFromPreset(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	resp, b := e.do(t, "POST", "/api/v1/printers", `{"preset":"zebra-zd421-203","slug":"z1","raw":{"enabled":true,"port":9150}}`)
+	require.Equal(t, 201, resp.StatusCode, string(b))
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(b, &got))
+	assert.Equal(t, "Zebra", got["make"])
+	assert.Equal(t, "z1", got["slug"])
+	assert.Contains(t, got, "listener")
+
+	resp, b = e.do(t, "GET", "/api/v1/printers", "")
+	require.Equal(t, 200, resp.StatusCode)
+	var list []map[string]any
+	require.NoError(t, json.Unmarshal(b, &list))
+	require.Len(t, list, 1)
+	assert.Equal(t, "Zebra", list[0]["make"])
+	assert.Contains(t, list[0], "listener")
+
+	resp, _ = e.do(t, "POST", "/api/v1/printers", `{"preset":"zebra-zd421-203","slug":"z1","raw":{"enabled":true,"port":9151}}`)
+	assert.Equal(t, 409, resp.StatusCode)
+}
+
+func TestCreateValidationError(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	resp, b := e.do(t, "POST", "/api/v1/printers", `{"slug":"BAD SLUG","name":"x"}`)
+	assert.Equal(t, 400, resp.StatusCode)
+	var eb errorBody
+	require.NoError(t, json.Unmarshal(b, &eb))
+	assert.Equal(t, "validation", eb.Error)
+	assert.Contains(t, eb.Message, "slug invalide")
+
+	resp, b = e.do(t, "POST", "/api/v1/printers", `{"preset":"nope","slug":"a"}`)
+	assert.Equal(t, 400, resp.StatusCode, string(b))
+	resp, b = e.do(t, "POST", "/api/v1/printers", `{"slug":"a","inconnu":1}`)
+	assert.Equal(t, 400, resp.StatusCode, string(b))
+}
+
+func TestPrinterNotFound(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	resp, b := e.do(t, "GET", "/api/v1/printers/nope", "")
+	assert.Equal(t, 404, resp.StatusCode)
+	assert.Contains(t, string(b), `"not_found"`)
+}
+
+func TestFaultEndpoints(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.createZebra(t, "z1", 9150)
+	resp, b := e.do(t, "PUT", "/api/v1/printers/z1/fault", `{"type":"offline","once":false}`)
+	require.Equal(t, 200, resp.StatusCode, string(b))
+	var p map[string]any
+	require.NoError(t, json.Unmarshal(b, &p))
+	assert.Equal(t, "offline", p["fault"].(map[string]any)["type"])
+
+	resp, b = e.do(t, "PUT", "/api/v1/printers/z1/fault", `{"type":"bogus"}`)
+	assert.Equal(t, 400, resp.StatusCode, string(b))
+
+	resp, b = e.do(t, "DELETE", "/api/v1/printers/z1/fault", "")
+	require.Equal(t, 200, resp.StatusCode)
+	require.NoError(t, json.Unmarshal(b, &p))
+	assert.Nil(t, p["fault"])
+
+	resp, _ = e.do(t, "DELETE", "/api/v1/printers/z1", "")
+	assert.Equal(t, 204, resp.StatusCode)
+}
+
+func TestJobsListAndRaw(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.createZebra(t, "z1", 9150)
+	payload := "^XA^FDhello^FS^XZ"
+	j := e.ingest(t, "z1", payload)
+
+	resp, b := e.do(t, "GET", "/api/v1/jobs?printer=z1", "")
+	require.Equal(t, 200, resp.StatusCode)
+	var list struct {
+		Total int       `json:"total"`
+		Jobs  []job.Job `json:"jobs"`
+	}
+	require.NoError(t, json.Unmarshal(b, &list))
+	assert.Equal(t, 1, list.Total)
+	require.Len(t, list.Jobs, 1)
+	assert.Equal(t, j.ID, list.Jobs[0].ID)
+
+	resp, b = e.do(t, "GET", "/api/v1/jobs?since=hier", "")
+	assert.Equal(t, 400, resp.StatusCode, string(b))
+
+	resp, b = e.do(t, "GET", "/api/v1/jobs/"+j.ID+"/raw", "")
+	require.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, payload, string(b))
+	assert.Equal(t, "application/vnd.zebra-zpl", resp.Header.Get("Content-Type"))
+	assert.Equal(t, `attachment; filename="`+j.ID+`.zpl"`, resp.Header.Get("Content-Disposition"))
+
+	resp, _ = e.do(t, "GET", "/api/v1/jobs/"+j.ID, "")
+	assert.Equal(t, 200, resp.StatusCode)
+	resp, _ = e.do(t, "GET", "/api/v1/jobs/inconnu", "")
+	assert.Equal(t, 404, resp.StatusCode)
+
+	resp, _ = e.do(t, "DELETE", "/api/v1/jobs/"+j.ID, "")
+	assert.Equal(t, 204, resp.StatusCode)
+	e.ingest(t, "z1", payload)
+	resp, _ = e.do(t, "DELETE", "/api/v1/jobs", "")
+	assert.Equal(t, 204, resp.StatusCode)
+	_, b = e.do(t, "GET", "/api/v1/jobs", "")
+	assert.JSONEq(t, `{"total":0,"jobs":[]}`, string(b))
+}
+
+func TestRenderUnavailable(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	resp, b := e.do(t, "GET", "/api/v1/jobs/x/render/1", "")
+	assert.Equal(t, 409, resp.StatusCode)
+	assert.JSONEq(t, `{"error":"render_unavailable","variant":"latest"}`, string(b))
+}
+
+func TestWaitTimeout(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	resp, b := e.do(t, "GET", "/api/v1/jobs/wait?timeout=100ms", "")
+	assert.Equal(t, 408, resp.StatusCode)
+	assert.JSONEq(t, `{"error":"timeout"}`, string(b))
+}
+
+func TestWaitReturnsJob(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.createZebra(t, "z1", 9150)
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		e.ingest(t, "z1", "^XA^XZ")
+	}()
+	resp, b := e.do(t, "GET", "/api/v1/jobs/wait?printer=z1&timeout=5s", "")
+	require.Equal(t, 200, resp.StatusCode, string(b))
+	var j job.Job
+	require.NoError(t, json.Unmarshal(b, &j))
+	assert.Equal(t, "z1", j.PrinterSlug)
+}
+
+func TestSSEReceivesJobCreated(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.createZebra(t, "z1", 9150)
+
+	resp, err := http.Get(e.srv.URL + "/api/v1/events")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
+	assert.Equal(t, "no-cache", resp.Header.Get("Cache-Control"))
+
+	j := e.ingest(t, "z1", "^XA^XZ")
+
+	sc := bufio.NewScanner(resp.Body)
+	var evt, data string
+	for sc.Scan() {
+		line := sc.Text()
+		if v, ok := strings.CutPrefix(line, "event: "); ok {
+			evt = v
+		}
+		if v, ok := strings.CutPrefix(line, "data: "); ok {
+			data = v
+			break
+		}
+	}
+	assert.Equal(t, events.JobCreated, evt)
+	assert.Contains(t, data, j.ID)
+}
+
+func TestSSEPing(t *testing.T) {
+	old := pingInterval
+	pingInterval = 20 * time.Millisecond
+	t.Cleanup(func() { pingInterval = old })
+	e := newEnv(t, "", "", nil)
+	resp, err := http.Get(e.srv.URL + "/api/v1/events")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	buf := make([]byte, 7)
+	_, err = io.ReadFull(resp.Body, buf)
+	require.NoError(t, err)
+	assert.True(t, bytes.HasPrefix(buf, []byte(": ping")))
+}
+
+func TestUIFallbackAndUnknownAPI(t *testing.T) {
+	ui := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("UI")) })
+	e := newEnv(t, "", "", ui)
+	_, b := e.do(t, "GET", "/une/route", "")
+	assert.Equal(t, "UI", string(b))
+	resp, b := e.do(t, "GET", "/api/v1/inconnu", "")
+	assert.Equal(t, 404, resp.StatusCode)
+	assert.Contains(t, string(b), "not_found")
+
+	e2 := newEnv(t, "", "", nil)
+	resp, _ = e2.do(t, "GET", "/", "")
+	assert.Equal(t, 404, resp.StatusCode)
+}

@@ -14,6 +14,17 @@ import (
 // Le store l'alias (store.ErrNotFound = printer.ErrNotFound) pour éviter un cycle d'import.
 var ErrNotFound = errors.New("introuvable")
 
+// ErrInvalid est la sentinelle des erreurs de validation (errors.Is) ; le
+// message de Validate reste inchangé.
+var ErrInvalid = errors.New("imprimante invalide")
+
+// invalidError enveloppe les erreurs agrégées de Validate sans en changer le message.
+type invalidError struct{ err error }
+
+func (e invalidError) Error() string        { return e.err.Error() }
+func (e invalidError) Unwrap() error        { return e.err }
+func (e invalidError) Is(target error) bool { return target == ErrInvalid }
+
 // Kind est la famille d'imprimante.
 type Kind string
 
@@ -192,5 +203,8 @@ func (p Printer) Validate() error {
 			add("fault.delayMs : doit être > 0 pour une panne « slow »")
 		}
 	}
-	return errors.Join(errs...)
+	if len(errs) == 0 {
+		return nil
+	}
+	return invalidError{err: errors.Join(errs...)}
 }
