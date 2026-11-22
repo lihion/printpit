@@ -3,8 +3,10 @@ package job
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -65,8 +67,10 @@ func NewService(st Store, printers PrinterLookup, bus *events.Bus, maxSize int64
 		entropy:  ulid.Monotonic(rand.Reader, 0),
 	}
 	printers.OnFaultCleared(func(slug string) {
-		// Pas de contexte disponible dans le callback ; l'erreur ne peut être remontée.
-		_ = s.ReleaseHeld(context.Background(), slug)
+		// Pas de contexte disponible dans le callback : l'erreur est journalisée.
+		if err := s.ReleaseHeld(context.Background(), slug); err != nil {
+			slog.Default().Error("libération des travaux retenus impossible", "slug", slug, "err", err)
+		}
 	})
 	return s
 }
@@ -169,7 +173,31 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		return Job{}, err
 	}
 	s.bus.Publish(events.Event{Type: events.JobCreated, Data: j})
+
+	// La panne a pu être levée pendant la lecture du corps, avant l'insertion :
+	// ReleaseHeld n'aurait alors rien trouvé. On revérifie et on libère (idempotent).
+	if status == StatusHeld && !s.stillHolding(req.PrinterSlug) {
+		if err := s.ReleaseHeld(ctx, req.PrinterSlug); err != nil {
+			return j, err
+		}
+		if cur, err := s.store.GetJob(ctx, id); err == nil {
+			j = cur
+		}
+	}
 	return j, nil
+}
+
+// stillHolding indique si l'imprimante a encore une panne qui retient les travaux.
+func (s *Service) stillHolding(slug string) bool {
+	p, ok := s.printers.Get(slug)
+	if !ok || p.Fault == nil {
+		return false
+	}
+	switch p.Fault.Type {
+	case printer.FaultMediaEmpty, printer.FaultDoorOpen, printer.FaultPaused:
+		return true
+	}
+	return false
 }
 
 // ReleaseHeld passe en completed les travaux retenus d'une imprimante.
@@ -178,17 +206,20 @@ func (s *Service) ReleaseHeld(ctx context.Context, printerSlug string) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, j := range held {
 		done := s.now()
 		j.Status = StatusCompleted
 		j.Reason = ""
 		j.CompletedAt = &done
 		if err := s.store.UpdateJob(ctx, j); err != nil {
-			return err
+			// On continue : un travail en échec ne doit pas bloquer les autres.
+			errs = append(errs, fmt.Errorf("travail %s : %w", j.ID, err))
+			continue
 		}
 		s.bus.Publish(events.Event{Type: events.JobUpdated, Data: j})
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // matches indique si un travail correspond au filtre et à la date plancher.
@@ -233,7 +264,8 @@ func (s *Service) Wait(ctx context.Context, f Filter, since time.Time) (Job, err
 			if !ok {
 				return Job{}, context.Canceled
 			}
-			if e.Type != events.JobCreated {
+			// JobUpdated : un travail retenu puis libéré peut correspondre (ex. status=completed).
+			if e.Type != events.JobCreated && e.Type != events.JobUpdated {
 				continue
 			}
 			if j, ok := e.Data.(Job); ok && matches(j, f, since) {

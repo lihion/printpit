@@ -2,8 +2,10 @@ package job_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,11 +20,30 @@ import (
 
 // fakePrinters est un PrinterLookup minimal qui garde le callback de levée de panne.
 type fakePrinters struct {
+	mu      sync.Mutex
+	faults  map[string]*printer.Fault
 	cleared func(string)
 }
 
 func (f *fakePrinters) Get(slug string) (printer.Printer, bool) {
-	return printer.Printer{Slug: slug}, true
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return printer.Printer{Slug: slug, Fault: f.faults[slug]}, true
+}
+
+// setFault pose une panne ; clearFault la retire puis appelle le callback, comme printer.Service.
+func (f *fakePrinters) setFault(slug string, ft *printer.Fault) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.faults == nil {
+		f.faults = map[string]*printer.Fault{}
+	}
+	f.faults[slug] = ft
+}
+
+func (f *fakePrinters) clearFault(slug string) {
+	f.setFault(slug, nil)
+	f.cleared(slug)
 }
 
 func (f *fakePrinters) OnFaultCleared(fn func(string)) { f.cleared = fn }
@@ -78,6 +99,7 @@ func TestIngestCompleted(t *testing.T) {
 
 func TestIngestHeldThenReleased(t *testing.T) {
 	svc, _, bus, fp := newService(t, 1<<20)
+	fp.setFault("p", &printer.Fault{Type: printer.FaultPaused})
 	j, err := svc.Ingest(context.Background(), job.IngestRequest{
 		PrinterSlug: "p",
 		Protocol:    "raw",
@@ -92,7 +114,7 @@ func TestIngestHeldThenReleased(t *testing.T) {
 	ch, cancel := bus.Subscribe(8)
 	defer cancel()
 	require.NotNil(t, fp.cleared, "OnFaultCleared doit être enregistré à la construction")
-	fp.cleared("p")
+	fp.clearFault("p")
 
 	got, err := svc.Get(context.Background(), j.ID)
 	require.NoError(t, err)
@@ -107,8 +129,9 @@ func TestIngestFaultReasons(t *testing.T) {
 		printer.FaultMediaEmpty: "Papier vide",
 		printer.FaultDoorOpen:   "Capot ouvert",
 	}
-	svc, _, _, _ := newService(t, 1<<20)
+	svc, _, _, fp := newService(t, 1<<20)
 	for ft, reason := range cases {
+		fp.setFault("p", &printer.Fault{Type: ft})
 		j, err := svc.Ingest(context.Background(), job.IngestRequest{
 			PrinterSlug: "p",
 			Body:        strings.NewReader("x"),
@@ -217,4 +240,115 @@ func TestDeleteEvents(t *testing.T) {
 
 	require.NoError(t, svc.DeleteAll(ctx))
 	assert.Equal(t, events.JobsCleared, (<-ch).Type)
+}
+
+func TestFaultClearedDuringBodyRead(t *testing.T) {
+	svc, _, _, fp := newService(t, 1<<20)
+	fp.setFault("p", &printer.Fault{Type: printer.FaultPaused})
+	pr, pw := io.Pipe()
+
+	type res struct {
+		j   job.Job
+		err error
+	}
+	out := make(chan res, 1)
+	go func() {
+		j, err := svc.Ingest(context.Background(), job.IngestRequest{
+			PrinterSlug: "p",
+			Body:        pr,
+			Fault:       &printer.Fault{Type: printer.FaultPaused},
+		})
+		out <- res{j, err}
+	}()
+	_, err := pw.Write([]byte("abc"))
+	require.NoError(t, err)
+
+	// Levée de la panne pendant que le corps est encore ouvert.
+	fp.clearFault("p")
+	require.NoError(t, pw.Close())
+
+	r := <-out
+	require.NoError(t, r.err)
+	got, err := svc.Get(context.Background(), r.j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusCompleted, got.Status)
+	assert.NotNil(t, got.CompletedAt)
+}
+
+func TestWaitCompletedSeesRelease(t *testing.T) {
+	svc, _, _, fp := newService(t, 1<<20)
+	ctx := context.Background()
+	fp.setFault("p", &printer.Fault{Type: printer.FaultPaused})
+	held, err := svc.Ingest(ctx, job.IngestRequest{
+		PrinterSlug: "p",
+		Body:        strings.NewReader("a"),
+		Fault:       &printer.Fault{Type: printer.FaultPaused},
+	})
+	require.NoError(t, err)
+	require.Equal(t, job.StatusHeld, held.Status)
+
+	done := make(chan job.Job, 1)
+	go func() {
+		j, _ := svc.Wait(ctx, job.Filter{Printer: "p", Status: job.StatusCompleted}, held.ReceivedAt)
+		done <- j
+	}()
+	time.Sleep(100 * time.Millisecond)
+	require.NoError(t, svc.ReleaseHeld(ctx, "p"))
+
+	select {
+	case j := <-done:
+		assert.Equal(t, held.ID, j.ID)
+		assert.Equal(t, job.StatusCompleted, j.Status)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Wait n'a pas vu la libération")
+	}
+}
+
+// failingStore échoue sur UpdateJob pour un identifiant donné.
+type failingStore struct {
+	job.Store
+	failID string
+}
+
+func (f failingStore) UpdateJob(ctx context.Context, j job.Job) error {
+	if j.ID == f.failID {
+		return errors.New("échec simulé")
+	}
+	return f.Store.UpdateJob(ctx, j)
+}
+
+func TestReleaseHeldContinuesOnError(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	fp := &fakePrinters{}
+	fp.setFault("p", &printer.Fault{Type: printer.FaultPaused})
+	ctx := context.Background()
+
+	base := job.NewService(st, fp, events.NewBus(), 1<<20, time.Now)
+	var ids []string
+	for range 3 {
+		j, err := base.Ingest(ctx, job.IngestRequest{
+			PrinterSlug: "p",
+			Body:        strings.NewReader("a"),
+			Fault:       &printer.Fault{Type: printer.FaultPaused},
+		})
+		require.NoError(t, err)
+		ids = append(ids, j.ID)
+	}
+
+	svc := job.NewService(failingStore{Store: st, failID: ids[1]}, fp, events.NewBus(), 1<<20, time.Now)
+	err = svc.ReleaseHeld(ctx, "p")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), ids[1])
+
+	for i, id := range ids {
+		got, err := st.GetJob(ctx, id)
+		require.NoError(t, err)
+		if i == 1 {
+			assert.Equal(t, job.StatusHeld, got.Status)
+		} else {
+			assert.Equal(t, job.StatusCompleted, got.Status)
+		}
+	}
 }
