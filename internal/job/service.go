@@ -1,0 +1,272 @@
+package job
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+
+	"github.com/printpit/printpit/internal/detect"
+	"github.com/printpit/printpit/internal/events"
+	"github.com/printpit/printpit/internal/printer"
+)
+
+// Store est la persistance dont le service a besoin (implémentée par internal/store).
+type Store interface {
+	WriteRaw(id string, r io.Reader, max int64) (int64, bool, error)
+	OpenRaw(id string) (io.ReadCloser, error)
+	InsertJob(ctx context.Context, j Job) error
+	UpdateJob(ctx context.Context, j Job) error
+	GetJob(ctx context.Context, id string) (Job, error)
+	ListJobs(ctx context.Context, f Filter) ([]Job, int, error)
+	DeleteJob(ctx context.Context, id string) error
+	DeleteAllJobs(ctx context.Context) error
+}
+
+// PrinterLookup donne accès aux imprimantes et à la levée de leurs pannes.
+type PrinterLookup interface {
+	Get(slug string) (printer.Printer, bool)
+	OnFaultCleared(func(slug string))
+}
+
+// IngestRequest décrit un travail reçu par un protocole.
+type IngestRequest struct {
+	PrinterSlug, Protocol, ClientAddr, DeclaredFormat string
+	Attributes                                        map[string]string
+	Body                                              io.Reader
+	Fault                                             *printer.Fault // panne déjà consommée par le protocole (nil = aucune)
+}
+
+// Service gère le cycle de vie des travaux capturés.
+type Service struct {
+	store    Store
+	printers PrinterLookup
+	bus      *events.Bus
+	maxSize  int64
+	now      func() time.Time
+
+	entropyMu sync.Mutex
+	entropy   *ulid.MonotonicEntropy
+}
+
+// NewService crée le service et s'abonne à la levée des pannes pour libérer
+// les travaux retenus.
+func NewService(st Store, printers PrinterLookup, bus *events.Bus, maxSize int64, now func() time.Time) *Service {
+	s := &Service{
+		store:    st,
+		printers: printers,
+		bus:      bus,
+		maxSize:  maxSize,
+		now:      now,
+		entropy:  ulid.Monotonic(rand.Reader, 0),
+	}
+	printers.OnFaultCleared(func(slug string) {
+		// Pas de contexte disponible dans le callback ; l'erreur ne peut être remontée.
+		_ = s.ReleaseHeld(context.Background(), slug)
+	})
+	return s
+}
+
+// newID produit un ULID monotone (sûr en concurrence).
+func (s *Service) newID(t time.Time) (string, error) {
+	s.entropyMu.Lock()
+	defer s.entropyMu.Unlock()
+	id, err := ulid.New(ulid.Timestamp(t), s.entropy)
+	if err != nil {
+		return "", err
+	}
+	return id.String(), nil
+}
+
+// faultOutcome traduit une panne en statut et motif.
+func faultOutcome(f *printer.Fault) (Status, string) {
+	if f == nil {
+		return StatusCompleted, ""
+	}
+	switch f.Type {
+	case printer.FaultMediaEmpty:
+		return StatusHeld, "Papier vide"
+	case printer.FaultDoorOpen:
+		return StatusHeld, "Capot ouvert"
+	case printer.FaultPaused:
+		return StatusHeld, "En pause"
+	case printer.FaultReject:
+		reason := "Refusé (panne simulée)"
+		if f.IPPStatus != "" {
+			reason += " : " + f.IPPStatus
+		}
+		return StatusRejected, reason
+	}
+	return StatusCompleted, ""
+}
+
+// Ingest conserve le corps reçu, détecte son langage, applique la panne
+// éventuelle, enregistre le travail et publie job.created.
+func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
+	received := s.now()
+	id, err := s.newID(received)
+	if err != nil {
+		return Job{}, fmt.Errorf("génération de l'identifiant : %w", err)
+	}
+
+	size, truncated, err := s.store.WriteRaw(id, req.Body, s.maxSize)
+	if err != nil {
+		return Job{}, err
+	}
+
+	// Relecture du blob conservé pour la détection.
+	rc, err := s.store.OpenRaw(id)
+	if err != nil {
+		return Job{}, err
+	}
+	defer rc.Close()
+	head, err := io.ReadAll(io.LimitReader(rc, 4096))
+	if err != nil {
+		return Job{}, err
+	}
+	lang := detect.Language(head, req.DeclaredFormat)
+	pages := 0
+	if lang == printer.LangZPL {
+		rest, err := io.ReadAll(rc)
+		if err != nil {
+			return Job{}, err
+		}
+		pages = detect.ZPLLabels(append(head, rest...))
+	}
+
+	status, reason := faultOutcome(req.Fault)
+	if truncated {
+		status = StatusRejected
+		reason = fmt.Sprintf("Travail trop volumineux (> %d octets), contenu tronqué", s.maxSize)
+	}
+
+	j := Job{
+		ID:             id,
+		PrinterSlug:    req.PrinterSlug,
+		Protocol:       req.Protocol,
+		ClientAddr:     req.ClientAddr,
+		Language:       lang,
+		DeclaredFormat: req.DeclaredFormat,
+		Size:           size,
+		Truncated:      truncated,
+		Pages:          pages,
+		Status:         status,
+		Reason:         reason,
+		Attributes:     req.Attributes,
+		Renderable:     false, // rendu : plan 3
+		ReceivedAt:     received,
+	}
+	if status != StatusHeld {
+		done := s.now()
+		j.CompletedAt = &done
+	}
+
+	if err := s.store.InsertJob(ctx, j); err != nil {
+		return Job{}, err
+	}
+	s.bus.Publish(events.Event{Type: events.JobCreated, Data: j})
+	return j, nil
+}
+
+// ReleaseHeld passe en completed les travaux retenus d'une imprimante.
+func (s *Service) ReleaseHeld(ctx context.Context, printerSlug string) error {
+	held, _, err := s.store.ListJobs(ctx, Filter{Printer: printerSlug, Status: StatusHeld})
+	if err != nil {
+		return err
+	}
+	for _, j := range held {
+		done := s.now()
+		j.Status = StatusCompleted
+		j.Reason = ""
+		j.CompletedAt = &done
+		if err := s.store.UpdateJob(ctx, j); err != nil {
+			return err
+		}
+		s.bus.Publish(events.Event{Type: events.JobUpdated, Data: j})
+	}
+	return nil
+}
+
+// matches indique si un travail correspond au filtre et à la date plancher.
+func matches(j Job, f Filter, since time.Time) bool {
+	if f.Printer != "" && j.PrinterSlug != f.Printer {
+		return false
+	}
+	if f.Language != "" && string(j.Language) != f.Language {
+		return false
+	}
+	if f.Status != "" && j.Status != f.Status {
+		return false
+	}
+	return !j.ReceivedAt.Before(since)
+}
+
+// Wait rend le premier travail correspondant reçu à partir de since (déjà
+// présent ou à venir). Le bus est écouté avant d'interroger le store afin de
+// ne rien manquer.
+func (s *Service) Wait(ctx context.Context, f Filter, since time.Time) (Job, error) {
+	ch, cancel := s.bus.Subscribe(64)
+	defer cancel()
+
+	q := f
+	q.Since = since
+	q.Until = time.Time{}
+	q.Limit, q.Offset = 0, 0
+	existing, _, err := s.store.ListJobs(ctx, q)
+	if err != nil {
+		return Job{}, err
+	}
+	if n := len(existing); n > 0 {
+		// Tri décroissant côté store : le plus ancien est le dernier.
+		return existing[n-1], nil
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return Job{}, ctx.Err()
+		case e, ok := <-ch:
+			if !ok {
+				return Job{}, context.Canceled
+			}
+			if e.Type != events.JobCreated {
+				continue
+			}
+			if j, ok := e.Data.(Job); ok && matches(j, f, since) {
+				return j, nil
+			}
+		}
+	}
+}
+
+// Get rend un travail par identifiant.
+func (s *Service) Get(ctx context.Context, id string) (Job, error) {
+	return s.store.GetJob(ctx, id)
+}
+
+// List rend les travaux filtrés et le total.
+func (s *Service) List(ctx context.Context, f Filter) ([]Job, int, error) {
+	return s.store.ListJobs(ctx, f)
+}
+
+// Delete supprime un travail et publie job.deleted.
+func (s *Service) Delete(ctx context.Context, id string) error {
+	if err := s.store.DeleteJob(ctx, id); err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{Type: events.JobDeleted, Data: id})
+	return nil
+}
+
+// DeleteAll supprime tous les travaux et publie jobs.cleared.
+func (s *Service) DeleteAll(ctx context.Context) error {
+	if err := s.store.DeleteAllJobs(ctx); err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{Type: events.JobsCleared})
+	return nil
+}
