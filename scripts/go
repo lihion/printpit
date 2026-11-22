@@ -15,8 +15,10 @@ if ! docker run --rm -u "$UIDGID" $VOLUMES "$IMAGE" test -w /go/pkg/mod -a -w /g
 fi
 
 # shellcheck disable=SC2086
+# GOPATH sur le volume de cache (inscriptible) : nécessaire à la base de sommes (sumdb).
 exec docker run --rm -i -u "$UIDGID" \
   -v "$PWD":/src -w /src \
   $VOLUMES -e GOMODCACHE=/go/pkg/mod -e GOCACHE=/gocache \
+  -e GOPATH=/gocache/gopath \
   -e HOME=/tmp -e CGO_ENABLED=0 \
   "$IMAGE" go "$@"
