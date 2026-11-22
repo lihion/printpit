@@ -2,19 +2,21 @@
 # Enveloppe Docker pour la chaîne Go (Go n'est pas installé sur l'hôte).
 # Le conteneur tourne avec l'utilisateur de l'hôte pour ne pas créer de fichiers root.
 IMAGE=golang:1-alpine
+UIDGID="$(id -u):$(id -g)"
+VOLUMES="-v printpit-gomod:/go/pkg/mod -v printpit-gocache:/gocache"
 
-# À la première utilisation, les volumes nommés sont créés root : on les rend
-# inscriptibles pour l'utilisateur courant.
-if ! docker volume inspect printpit-gomod printpit-gocache >/dev/null 2>&1; then
-  docker volume create printpit-gomod >/dev/null
-  docker volume create printpit-gocache >/dev/null
-  docker run --rm -u 0:0 -v printpit-gomod:/a -v printpit-gocache:/b "$IMAGE" \
-    chown -R "$(id -u):$(id -g)" /a /b
+# Vérification légère, sans droits root : les volumes nommés sont-ils
+# inscriptibles par l'utilisateur courant ? (absents ou créés root => non)
+# shellcheck disable=SC2086
+if ! docker run --rm -u "$UIDGID" $VOLUMES "$IMAGE" test -w /go/pkg/mod -a -w /gocache >/dev/null 2>&1; then
+  # Réparation unique : le conteneur root n'intervient que dans ce cas.
+  # shellcheck disable=SC2086
+  docker run --rm -u 0:0 $VOLUMES "$IMAGE" chown -R "$UIDGID" /go/pkg/mod /gocache || exit 1
 fi
 
-exec docker run --rm -i -u "$(id -u):$(id -g)" \
+# shellcheck disable=SC2086
+exec docker run --rm -i -u "$UIDGID" \
   -v "$PWD":/src -w /src \
-  -v printpit-gomod:/go/pkg/mod -e GOMODCACHE=/go/pkg/mod \
-  -v printpit-gocache:/gocache -e GOCACHE=/gocache \
+  $VOLUMES -e GOMODCACHE=/go/pkg/mod -e GOCACHE=/gocache \
   -e HOME=/tmp -e CGO_ENABLED=0 \
   "$IMAGE" go "$@"
