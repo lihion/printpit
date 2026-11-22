@@ -2,17 +2,225 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
 
+	"github.com/printpit/printpit/internal/api"
 	"github.com/printpit/printpit/internal/config"
+	"github.com/printpit/printpit/internal/events"
+	"github.com/printpit/printpit/internal/job"
+	"github.com/printpit/printpit/internal/printer"
+	"github.com/printpit/printpit/internal/raw"
+	"github.com/printpit/printpit/internal/store"
+	"github.com/printpit/printpit/internal/webui"
+)
+
+// version est positionnée à la compilation (-ldflags "-X main.version=...").
+var version = "dev"
+
+const (
+	purgeInterval   = time.Minute
+	shutdownTimeout = 5 * time.Second
 )
 
 func main() {
+	args := os.Args[1:]
+	if len(args) > 1 || (len(args) == 1 && args[0] != "healthcheck" && args[0] != "version") {
+		fmt.Fprintln(os.Stderr, "usage : printpit [healthcheck|version]")
+		os.Exit(2)
+	}
+	if len(args) == 1 && args[0] == "version" {
+		fmt.Println(version)
+		return
+	}
+
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "printpit : configuration invalide : %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Fprintf(os.Stderr, "printpit : données dans %s, IHM sur %s\n", cfg.DataDir, cfg.UIAddr)
+
+	if len(args) == 1 {
+		if err := healthcheck(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "printpit : healthcheck en échec : %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, cfg, logger, nil); err != nil {
+		logger.Error("arrêt sur erreur", "erreur", err)
+		os.Exit(1)
+	}
+}
+
+// healthcheck interroge l'API locale ; une réponse 200 est attendue.
+func healthcheck(cfg config.Config) error {
+	_, port, err := net.SplitHostPort(cfg.UIAddr)
+	if err != nil {
+		return fmt.Errorf("adresse IHM %q invalide : %w", cfg.UIAddr, err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/api/v1/health", nil)
+	if err != nil {
+		return err
+	}
+	if cfg.UIAuthUser != "" {
+		req.SetBasicAuth(cfg.UIAuthUser, cfg.UIAuthPass)
+	}
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("code HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// run assemble les composants et bloque jusqu'à l'annulation de ctx.
+// ready (optionnel) reçoit l'adresse réelle d'écoute de l'IHM une fois le listener HTTP lié.
+func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func(addr string)) (err error) {
+	st, err := store.Open(cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("ouverture du stockage : %w", err)
+	}
+	defer func() {
+		if cerr := st.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("fermeture du stockage : %w", cerr)
+		}
+	}()
+
+	bus := events.NewBus()
+	printers := printer.NewService(st, bus)
+	if err := printers.Load(ctx); err != nil {
+		return fmt.Errorf("chargement des imprimantes : %w", err)
+	}
+	if cfg.ConfigFile != "" {
+		fromFile, err := printer.LoadYAML(cfg.ConfigFile)
+		if err != nil {
+			return fmt.Errorf("fichier de configuration %s : %w", cfg.ConfigFile, err)
+		}
+		if err := printers.Sync(ctx, fromFile); err != nil {
+			return fmt.Errorf("synchronisation du fichier de configuration %s : %w", cfg.ConfigFile, err)
+		}
+	}
+	jobs := job.NewService(st, printers, bus, cfg.MaxJobSize, time.Now)
+
+	// Le gestionnaire RAW et la purge s'arrêtent avec runCtx.
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	rawMgr := raw.NewManager(printers, jobs, bus, cfg.RawIdleTimeout, logger)
+	var wg sync.WaitGroup
+	rawErr := make(chan error, 1)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		rawErr <- rawMgr.Run(runCtx)
+	}()
+	go func() {
+		defer wg.Done()
+		retentionLoop(runCtx, st, cfg, logger)
+	}()
+	// Quoi qu'il arrive, on arrête les goroutines avant la fermeture du store (defer ci-dessus, LIFO).
+	defer func() {
+		cancelRun()
+		wg.Wait()
+	}()
+
+	ln, err := net.Listen("tcp", cfg.UIAddr)
+	if err != nil {
+		return fmt.Errorf("écoute de l'IHM sur %s : %w", cfg.UIAddr, err)
+	}
+	// baseCtx est annulé avant Shutdown pour terminer les flux SSE et les attentes longues.
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+	srv := &http.Server{
+		Handler: api.NewServer(api.Deps{
+			Printers: printers,
+			Jobs:     jobs,
+			Raw:      rawMgr,
+			Bus:      bus,
+			AuthUser: cfg.UIAuthUser,
+			AuthPass: cfg.UIAuthPass,
+		}, webui.Handler()),
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+	}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+
+	addr := ln.Addr().String()
+	logger.Info("Printpit démarré",
+		"version", version,
+		"données", cfg.DataDir,
+		"ihm", addr,
+		"imprimantes", len(printers.List()),
+	)
+	if ready != nil {
+		ready(addr)
+	}
+
+	var firstErr error
+	select {
+	case <-ctx.Done():
+	case e := <-serveErr:
+		if !errors.Is(e, http.ErrServerClosed) {
+			firstErr = fmt.Errorf("serveur HTTP : %w", e)
+		}
+	case e := <-rawErr:
+		if e != nil {
+			firstErr = fmt.Errorf("listeners RAW : %w", e)
+		}
+	}
+
+	logger.Info("arrêt en cours")
+	cancelBase()
+	shutCtx, cancelShut := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancelShut()
+	if e := srv.Shutdown(shutCtx); e != nil && firstErr == nil {
+		firstErr = fmt.Errorf("arrêt du serveur HTTP : %w", e)
+	}
+	cancelRun()
+	wg.Wait()
+	return firstErr
+}
+
+// retentionLoop purge les anciens travaux au démarrage puis toutes les minutes.
+func retentionLoop(ctx context.Context, st *store.Store, cfg config.Config, logger *slog.Logger) {
+	purge := func() {
+		n, err := st.Purge(ctx, cfg.MaxJobs, cfg.MaxAge, time.Now())
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error("échec de la purge de rétention", "erreur", err)
+			}
+			return
+		}
+		if n > 0 {
+			logger.Info("travaux purgés par la rétention", "nombre", n)
+		}
+	}
+	purge()
+	t := time.NewTicker(purgeInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			purge()
+		}
+	}
 }
