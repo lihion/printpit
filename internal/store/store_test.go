@@ -1,0 +1,236 @@
+package store
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/printpit/printpit/internal/job"
+	"github.com/printpit/printpit/internal/printer"
+	"github.com/stretchr/testify/require"
+)
+
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func newJob(id, slug string, at time.Time) job.Job {
+	return job.Job{
+		ID:          id,
+		PrinterSlug: slug,
+		Protocol:    "raw",
+		Language:    printer.LangZPL,
+		Status:      job.StatusCompleted,
+		ReceivedAt:  at,
+	}
+}
+
+func TestPrinterRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+
+	p := printer.Printer{Slug: "b", Name: "B", Languages: []printer.Language{printer.LangZPL}}
+	require.NoError(t, s.SavePrinter(ctx, p))
+	require.NoError(t, s.SavePrinter(ctx, printer.Printer{Slug: "a", Name: "A"}))
+
+	got, err := s.GetPrinter(ctx, "b")
+	require.NoError(t, err)
+	require.Equal(t, p, got)
+
+	// upsert
+	p.Name = "B2"
+	require.NoError(t, s.SavePrinter(ctx, p))
+	got, _ = s.GetPrinter(ctx, "b")
+	require.Equal(t, "B2", got.Name)
+
+	list, err := s.ListPrinters(ctx)
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+	require.Equal(t, "a", list[0].Slug)
+	require.Equal(t, "b", list[1].Slug)
+
+	require.NoError(t, s.DeletePrinter(ctx, "b"))
+	_, err = s.GetPrinter(ctx, "b")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, s.DeletePrinter(ctx, "b"), ErrNotFound)
+}
+
+func TestWriteRawTruncates(t *testing.T) {
+	s := newStore(t)
+	r := strings.NewReader("0123456789")
+	size, truncated, err := s.WriteRaw("J1", r, 4)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, size)
+	require.True(t, truncated)
+	require.Zero(t, r.Len(), "le lecteur doit être entièrement consommé")
+
+	fi, err := os.Stat(filepath.Join(s.dir, "jobs", "J1", "raw"))
+	require.NoError(t, err)
+	require.EqualValues(t, 4, fi.Size())
+
+	size, truncated, err = s.WriteRaw("J2", strings.NewReader("abcd"), 4)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, size)
+	require.False(t, truncated)
+}
+
+func TestInvalidIDRejected(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	for _, id := range []string{"", "../x", "a/b", "a.b", strings.Repeat("a", 65)} {
+		_, _, err := s.WriteRaw(id, strings.NewReader("x"), 10)
+		require.Error(t, err, id)
+		_, err = s.OpenRaw(id)
+		require.Error(t, err, id)
+		require.Error(t, s.DeleteJob(ctx, id), id)
+	}
+}
+
+func TestJobRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	done := now.Add(time.Second)
+	j := newJob("J1", "p", now)
+	j.Attributes = map[string]string{"k": "v"}
+	require.NoError(t, s.InsertJob(ctx, j))
+
+	j.Status = job.StatusHeld
+	j.CompletedAt = &done
+	require.NoError(t, s.UpdateJob(ctx, j))
+	got, err := s.GetJob(ctx, "J1")
+	require.NoError(t, err)
+	require.Equal(t, j.Status, got.Status)
+	require.True(t, done.Equal(*got.CompletedAt))
+
+	_, err = s.GetJob(ctx, "nope")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, s.UpdateJob(ctx, newJob("nope", "p", now)), ErrNotFound)
+}
+
+func TestListJobsFilterAndOrder(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	base := time.Now().UTC().Add(-time.Hour)
+	require.NoError(t, s.InsertJob(ctx, newJob("A", "p1", base)))
+	require.NoError(t, s.InsertJob(ctx, newJob("B", "p2", base.Add(time.Minute))))
+	require.NoError(t, s.InsertJob(ctx, newJob("C", "p1", base.Add(2*time.Minute))))
+
+	all, total, err := s.ListJobs(ctx, job.Filter{})
+	require.NoError(t, err)
+	require.Equal(t, 3, total)
+	require.Equal(t, []string{"C", "B", "A"}, ids(all))
+
+	got, total, err := s.ListJobs(ctx, job.Filter{Printer: "p1"})
+	require.NoError(t, err)
+	require.Equal(t, 2, total)
+	require.Equal(t, []string{"C", "A"}, ids(got))
+
+	got, total, err = s.ListJobs(ctx, job.Filter{Limit: 1, Offset: 1})
+	require.NoError(t, err)
+	require.Equal(t, 3, total)
+	require.Equal(t, []string{"B"}, ids(got))
+
+	got, _, err = s.ListJobs(ctx, job.Filter{Since: base.Add(time.Minute)})
+	require.NoError(t, err)
+	require.Equal(t, []string{"C", "B"}, ids(got))
+
+	got, _, err = s.ListJobs(ctx, job.Filter{Status: job.StatusRejected})
+	require.NoError(t, err)
+	require.Empty(t, got)
+}
+
+func ids(js []job.Job) []string {
+	out := make([]string, 0, len(js))
+	for _, j := range js {
+		out = append(out, j.ID)
+	}
+	return out
+}
+
+func TestDeleteJobRemovesBlob(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	_, _, err := s.WriteRaw("J1", strings.NewReader("data"), 100)
+	require.NoError(t, err)
+	require.NoError(t, s.InsertJob(ctx, newJob("J1", "p", time.Now())))
+
+	rc, err := s.OpenRaw("J1")
+	require.NoError(t, err)
+	require.NoError(t, rc.Close())
+
+	require.NoError(t, s.DeleteJob(ctx, "J1"))
+	_, err = os.Stat(filepath.Join(s.dir, "jobs", "J1"))
+	require.True(t, os.IsNotExist(err))
+	_, err = s.GetJob(ctx, "J1")
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = s.OpenRaw("J1")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, s.DeleteJob(ctx, "J1"), ErrNotFound)
+}
+
+func TestDeleteAllJobs(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	_, _, _ = s.WriteRaw("J1", strings.NewReader("x"), 10)
+	require.NoError(t, s.InsertJob(ctx, newJob("J1", "p", time.Now())))
+	require.NoError(t, s.DeleteAllJobs(ctx))
+	_, total, _ := s.ListJobs(ctx, job.Filter{})
+	require.Zero(t, total)
+	_, err := os.Stat(filepath.Join(s.dir, "jobs", "J1"))
+	require.True(t, os.IsNotExist(err))
+	_, err = os.Stat(filepath.Join(s.dir, "jobs"))
+	require.NoError(t, err, "le répertoire jobs/ doit subsister")
+}
+
+func TestPurge(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	seed := func(s *Store) {
+		for i, id := range []string{"J1", "J2", "J3", "J4", "J5"} {
+			// J1 le plus ancien (200 min), J5 le plus récent (40 min)
+			at := now.Add(-time.Duration(5-i) * 40 * time.Minute)
+			_, _, err := s.WriteRaw(id, strings.NewReader("x"), 10)
+			require.NoError(t, err)
+			require.NoError(t, s.InsertJob(ctx, newJob(id, "p", at)))
+		}
+	}
+
+	t.Run("maxJobs", func(t *testing.T) {
+		s := newStore(t)
+		seed(s)
+		n, err := s.Purge(ctx, 3, 0, now)
+		require.NoError(t, err)
+		require.Equal(t, 2, n)
+		got, _, _ := s.ListJobs(ctx, job.Filter{})
+		require.Equal(t, []string{"J5", "J4", "J3"}, ids(got))
+		_, err = os.Stat(filepath.Join(s.dir, "jobs", "J1"))
+		require.True(t, os.IsNotExist(err))
+	})
+
+	t.Run("maxAge", func(t *testing.T) {
+		s := newStore(t)
+		seed(s) // âges : 200, 160, 120, 80, 40 min
+		n, err := s.Purge(ctx, 0, time.Hour, now)
+		require.NoError(t, err)
+		require.Equal(t, 4, n)
+		got, _, _ := s.ListJobs(ctx, job.Filter{})
+		require.Equal(t, []string{"J5"}, ids(got))
+	})
+
+	t.Run("sans limite", func(t *testing.T) {
+		s := newStore(t)
+		seed(s)
+		n, err := s.Purge(ctx, 0, 0, now)
+		require.NoError(t, err)
+		require.Zero(t, n)
+	})
+}
