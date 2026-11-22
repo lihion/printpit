@@ -55,6 +55,8 @@ type Service struct {
 	now      func() time.Time
 
 	lastNumber atomic.Int64 // dernier numéro attribué
+	seedMu     sync.Mutex
+	seeded     bool
 
 	entropyMu sync.Mutex
 	entropy   *ulid.MonotonicEntropy
@@ -81,20 +83,32 @@ func NewService(st Store, printers PrinterLookup, bus *events.Bus, maxSize int64
 }
 
 // Init amorce le compteur de numéros à partir du plus grand numéro en base.
-// À appeler une fois au démarrage, avant toute réception : sans Init le
-// compteur démarre à 1, ce qui n'est correct que sur une base vide.
+// Facultatif : ReserveNumber et Ingest l'appellent paresseusement au premier
+// usage ; l'appeler au démarrage permet seulement de détecter l'erreur tôt.
 func (s *Service) Init(ctx context.Context) error {
+	s.seedMu.Lock()
+	defer s.seedMu.Unlock()
+	if s.seeded {
+		return nil
+	}
 	n, err := s.store.MaxNumber(ctx)
 	if err != nil {
 		return fmt.Errorf("lecture du dernier numéro de travail : %w", err)
 	}
 	s.lastNumber.Store(n)
+	s.seeded = true
 	return nil
 }
 
 // ReserveNumber réserve atomiquement le prochain numéro de travail (à passer
-// ensuite dans IngestRequest.Number). Un numéro réservé puis non utilisé laisse un trou.
-func (s *Service) ReserveNumber() int64 { return s.lastNumber.Add(1) }
+// ensuite dans IngestRequest.Number). Un numéro réservé puis non utilisé laisse
+// un trou. Renvoie une erreur si l'amorçage depuis la base échoue.
+func (s *Service) ReserveNumber(ctx context.Context) (int64, error) {
+	if err := s.Init(ctx); err != nil {
+		return 0, err
+	}
+	return s.lastNumber.Add(1), nil
+}
 
 // newID produit un ULID monotone (sûr en concurrence).
 func (s *Service) newID(t time.Time) (string, error) {
@@ -135,7 +149,10 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 	received := s.now()
 	number := req.Number
 	if number <= 0 {
-		number = s.ReserveNumber()
+		var err error
+		if number, err = s.ReserveNumber(ctx); err != nil {
+			return Job{}, err
+		}
 	}
 	id, err := s.newID(received)
 	if err != nil {

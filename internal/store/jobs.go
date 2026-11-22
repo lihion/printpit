@@ -134,15 +134,17 @@ func (s *Store) InsertJob(ctx context.Context, j job.Job) error {
 	return err
 }
 
-// UpdateJob remplace un travail existant, ou renvoie ErrNotFound.
+// UpdateJob remplace un travail existant, ou renvoie ErrNotFound. Le numéro
+// n'est jamais modifié : NULL n'existe que pour les données de test, et un
+// Number à 0 ne doit pas effacer un numéro attribué.
 func (s *Store) UpdateJob(ctx context.Context, j job.Job) error {
 	data, err := json.Marshal(j)
 	if err != nil {
 		return err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE jobs SET number = ?, printer = ?, status = ?, language = ?, received_at = ?, data = ? WHERE id = ?`,
-		numberArg(j.Number), j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data), j.ID)
+		`UPDATE jobs SET printer = ?, status = ?, language = ?, received_at = ?, data = ? WHERE id = ?`,
+		j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data), j.ID)
 	if err != nil {
 		return err
 	}

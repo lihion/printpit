@@ -43,7 +43,7 @@ func main() {
 		return
 	}
 
-	cfg, err := config.Load(os.Getenv)
+	cfg, err := config.Load(os.LookupEnv)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "printpit : configuration invalide : %v\n", err)
 		os.Exit(1)

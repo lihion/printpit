@@ -351,3 +351,17 @@ func TestGetJobByNumber(t *testing.T) {
 	dup.Number = 7
 	require.Error(t, s.InsertJob(ctx, dup))
 }
+
+func TestUpdateJobKeepsNumber(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	j := newJob("J1", "p", time.Now())
+	j.Number = 5
+	require.NoError(t, s.InsertJob(ctx, j))
+	j.Number = 0
+	j.Status = job.StatusHeld
+	require.NoError(t, s.UpdateJob(ctx, j))
+	got, err := s.GetJobByNumber(ctx, 5)
+	require.NoError(t, err)
+	require.Equal(t, job.StatusHeld, got.Status)
+}

@@ -379,8 +379,18 @@ func TestIngestAssignsIncreasingNumbers(t *testing.T) {
 func TestIngestUsesReservedNumber(t *testing.T) {
 	svc, _, _, _ := newService(t, 1<<20)
 	require.NoError(t, svc.Init(context.Background()))
-	n := svc.ReserveNumber()
+	n, err := svc.ReserveNumber(context.Background())
+	require.NoError(t, err)
 	assert.EqualValues(t, 1, n)
 	assert.Equal(t, n, ingestOne(t, svc, job.IngestRequest{Number: n}).Number)
 	assert.EqualValues(t, 2, ingestOne(t, svc, job.IngestRequest{}).Number)
+}
+
+func TestIngestSeedsLazilyWithoutInit(t *testing.T) {
+	svc, st, _, fp := newService(t, 1<<20)
+	for i := 0; i < 3; i++ {
+		ingestOne(t, svc, job.IngestRequest{})
+	}
+	svc2 := job.NewService(st, fp, events.NewBus(), 1<<20, time.Now)
+	assert.EqualValues(t, 4, ingestOne(t, svc2, job.IngestRequest{}).Number)
 }
