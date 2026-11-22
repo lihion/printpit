@@ -1,3 +1,20 @@
 #!/bin/sh
 # Enveloppe Docker pour la chaîne Go (Go n'est pas installé sur l'hôte).
-exec docker run --rm -i -v "$PWD":/src -w /src -v printpit-gomod:/go/pkg/mod -v printpit-gocache:/root/.cache/go-build -e CGO_ENABLED=0 golang:1-alpine go "$@"
+# Le conteneur tourne avec l'utilisateur de l'hôte pour ne pas créer de fichiers root.
+IMAGE=golang:1-alpine
+
+# À la première utilisation, les volumes nommés sont créés root : on les rend
+# inscriptibles pour l'utilisateur courant.
+if ! docker volume inspect printpit-gomod printpit-gocache >/dev/null 2>&1; then
+  docker volume create printpit-gomod >/dev/null
+  docker volume create printpit-gocache >/dev/null
+  docker run --rm -u 0:0 -v printpit-gomod:/a -v printpit-gocache:/b "$IMAGE" \
+    chown -R "$(id -u):$(id -g)" /a /b
+fi
+
+exec docker run --rm -i -u "$(id -u):$(id -g)" \
+  -v "$PWD":/src -w /src \
+  -v printpit-gomod:/go/pkg/mod -e GOMODCACHE=/go/pkg/mod \
+  -v printpit-gocache:/gocache -e GOCACHE=/gocache \
+  -e HOME=/tmp -e CGO_ENABLED=0 \
+  "$IMAGE" go "$@"
