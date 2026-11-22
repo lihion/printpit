@@ -253,3 +253,55 @@ func TestOnceRejectedForHoldingFaults(t *testing.T) {
 	require.NotNil(t, svc.ConsumeFault("a"))
 	require.NotNil(t, svc.ConsumeFault("a"))
 }
+
+// Le remplacement d'une panne retenante par une panne non retenante libère les
+// travaux retenus ; le remplacement par une autre panne retenante ne les libère pas.
+func TestSetFaultReplacementReleasesHeld(t *testing.T) {
+	cases := []struct {
+		name     string
+		next     printer.Fault
+		released bool
+	}{
+		{"reject once", printer.Fault{Type: printer.FaultReject, Once: true}, true},
+		{"slow permanent", printer.Fault{Type: printer.FaultSlow, DelayMS: 10}, true},
+		{"retenante vers retenante", printer.Fault{Type: printer.FaultMediaEmpty}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			svc, _, _ := newSvc(t)
+			_, err := svc.Create(ctx, mk("a", 9100))
+			require.NoError(t, err)
+			_, err = svc.SetFault(ctx, "a", printer.Fault{Type: printer.FaultPaused})
+			require.NoError(t, err)
+
+			var calls atomic.Int32
+			svc.OnFaultCleared(func(string) { calls.Add(1) })
+			_, err = svc.SetFault(ctx, "a", tc.next)
+			require.NoError(t, err)
+			if tc.released {
+				require.EqualValues(t, 1, calls.Load())
+			} else {
+				require.EqualValues(t, 0, calls.Load())
+			}
+			// La consommation ultérieure d'une panne once ne déclenche pas de seconde libération.
+			svc.ConsumeFault("a")
+			require.EqualValues(t, map[bool]int32{true: 1, false: 0}[tc.released], calls.Load())
+		})
+	}
+}
+
+// Une panne non retenante remplacée par une autre ne libère rien.
+func TestSetFaultNonHoldingReplacementDoesNotRelease(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newSvc(t)
+	_, err := svc.Create(ctx, mk("a", 9100))
+	require.NoError(t, err)
+	_, err = svc.SetFault(ctx, "a", printer.Fault{Type: printer.FaultOffline})
+	require.NoError(t, err)
+	var calls atomic.Int32
+	svc.OnFaultCleared(func(string) { calls.Add(1) })
+	_, err = svc.SetFault(ctx, "a", printer.Fault{Type: printer.FaultReject})
+	require.NoError(t, err)
+	require.EqualValues(t, 0, calls.Load())
+}

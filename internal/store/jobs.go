@@ -211,16 +211,39 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	return nil
 }
 
-// DeleteAllJobs supprime toutes les lignes et tous les blobs (jobs/ est recréé vide).
+// DeleteAllJobs supprime toutes les lignes puis uniquement les blobs de ces
+// travaux : le blob d'une réception en cours (écrit, pas encore inséré) est préservé.
 func (s *Store) DeleteAllJobs(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM jobs`); err != nil {
+	rows, err := s.db.QueryContext(ctx, `DELETE FROM jobs RETURNING id`)
+	if err != nil {
 		return err
 	}
-	root := filepath.Join(s.dir, "jobs")
-	if err := os.RemoveAll(root); err != nil {
+	var deleted []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		deleted = append(deleted, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return err
 	}
-	return os.MkdirAll(root, 0o755)
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, id := range deleted {
+		dir, err := s.jobDir(id)
+		if err != nil {
+			return err
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("suppression du blob du travail %q : %w", id, err)
+		}
+	}
+	return nil
 }
 
 // Purge applique la rétention : au plus maxJobs travaux (les plus récents) et aucun plus vieux

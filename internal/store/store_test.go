@@ -273,3 +273,23 @@ func TestDeleteJobKeepsRowWhenBlobRemovalFails(t *testing.T) {
 	_, err = s.GetJob(ctx, "J2")
 	require.ErrorIs(t, err, ErrNotFound)
 }
+
+// Un blob écrit mais pas encore enregistré (réception Raw en cours) survit à « tout supprimer ».
+func TestDeleteAllJobsKeepsInFlightBlob(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	_, _, err := s.WriteRaw("OLD", strings.NewReader("ancien"), 100)
+	require.NoError(t, err)
+	require.NoError(t, s.InsertJob(ctx, newJob("OLD", "p", time.Now())))
+	_, _, err = s.WriteRaw("NEW", strings.NewReader("en cours"), 100)
+	require.NoError(t, err)
+
+	require.NoError(t, s.DeleteAllJobs(ctx))
+
+	_, err = s.OpenRaw("OLD")
+	require.ErrorIs(t, err, ErrNotFound)
+	rc, err := s.OpenRaw("NEW")
+	require.NoError(t, err)
+	require.NoError(t, rc.Close())
+	require.NoError(t, s.InsertJob(ctx, newJob("NEW", "p", time.Now())))
+}

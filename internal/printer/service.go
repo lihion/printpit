@@ -182,23 +182,58 @@ func (s *Service) Delete(ctx context.Context, slug string) error {
 }
 
 // SetFault active une panne (autorisé aussi sur les imprimantes de configuration).
+//
+// Si la panne remplacée retenait les travaux et que la nouvelle ne les retient
+// pas, les travaux retenus sont libérés (comme après ClearFault).
 func (s *Service) SetFault(ctx context.Context, slug string, f Fault) (Printer, error) {
+	p, released, err := s.setFault(ctx, slug, f)
+	if err != nil {
+		return Printer{}, err
+	}
+	if released {
+		s.notifyCleared(slug)
+	}
+	return p, nil
+}
+
+func (s *Service) setFault(ctx context.Context, slug string, f Fault) (_ Printer, released bool, _ error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.printers[slug]
 	if !ok {
-		return Printer{}, fmt.Errorf("imprimante « %s » : %w", slug, ErrNotFound)
+		return Printer{}, false, fmt.Errorf("imprimante « %s » : %w", slug, ErrNotFound)
 	}
+	wasHolding := holdsJobs(cur.Fault)
 	cur.Fault = &f
 	if err := cur.Validate(); err != nil {
-		return Printer{}, err
+		return Printer{}, false, err
 	}
 	if err := s.repo.SavePrinter(ctx, cur); err != nil {
-		return Printer{}, err
+		return Printer{}, false, err
 	}
 	s.printers[slug] = clone(cur)
 	s.publish(events.PrinterUpdated, clone(cur))
-	return clone(cur), nil
+	released = wasHolding && !holdsJobs(&f)
+	return clone(cur), released, nil
+}
+
+// holdsJobs indique si la panne retient les travaux (ils restent « held » tant
+// qu'elle est active).
+func holdsJobs(f *Fault) bool {
+	if f == nil {
+		return false
+	}
+	return slices.Contains(onceForbidden, f.Type)
+}
+
+// notifyCleared appelle les abonnés d'OnFaultCleared (hors verrou du service).
+func (s *Service) notifyCleared(slug string) {
+	s.cbMu.Lock()
+	cbs := slices.Clone(s.onClear)
+	s.cbMu.Unlock()
+	for _, cb := range cbs {
+		cb(slug)
+	}
 }
 
 // ClearFault retire la panne et notifie les abonnés d'OnFaultCleared.
@@ -207,12 +242,7 @@ func (s *Service) ClearFault(ctx context.Context, slug string) (Printer, error) 
 	if err != nil {
 		return Printer{}, err
 	}
-	s.cbMu.Lock()
-	cbs := slices.Clone(s.onClear)
-	s.cbMu.Unlock()
-	for _, cb := range cbs {
-		cb(slug)
-	}
+	s.notifyCleared(slug)
 	return p, nil
 }
 
@@ -234,6 +264,8 @@ func (s *Service) removeFault(ctx context.Context, slug string) (Printer, error)
 
 // ConsumeFault retourne la panne active ; si elle est « Once », la retire
 // atomiquement (un seul appelant concurrent la reçoit), persistée + événement.
+// Une panne « once » ne retient jamais les travaux (onceForbidden) : sa
+// consommation n'a donc aucun travail retenu à libérer.
 func (s *Service) ConsumeFault(slug string) *Fault {
 	s.mu.Lock()
 	defer s.mu.Unlock()
