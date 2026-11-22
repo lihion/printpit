@@ -48,8 +48,8 @@
   });
 
   function choose(preset) {
-    f = fromPrinter(preset?.Printer ?? {});
-    if (preset) f.slug = preset.ID;
+    f = fromPrinter(preset?.printer ?? {});
+    if (preset) f.slug = preset.id;
     step = 'form';
   }
 
@@ -98,8 +98,8 @@
   <div class="cards">
     {#each presets as p}
       <button class="card" style="text-align:left" onclick={() => choose(p)}>
-        <strong>{p.Label}</strong>
-        <span class="muted">{p.Printer.make} {p.Printer.model}</span>
+        <strong>{p.label}</strong>
+        <span class="muted">{p.printer.make} {p.printer.model}</span>
       </button>
     {/each}
     <button class="card" style="text-align:left" onclick={() => choose(null)}><strong>Imprimante vide</strong></button>

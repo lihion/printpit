@@ -7,7 +7,6 @@
   let error = $state('');
   let tab = $state('render');
   let bytes = $state(null); // Uint8Array des premiers 64 Kio
-  let rawSize = $state(0);
   let rawLoading = $state(false);
 
   const LIMIT = 64 * 1024;
@@ -33,9 +32,7 @@
     if (t === 'raw' && bytes === null && !rawLoading) {
       rawLoading = true;
       try {
-        const buf = await api.rawBytes(id);
-        rawSize = buf.byteLength;
-        bytes = new Uint8Array(buf, 0, Math.min(buf.byteLength, LIMIT));
+        bytes = await api.rawBytes(id, LIMIT);
       } catch (e) {
         error = e.message;
       } finally {
@@ -123,7 +120,7 @@
       {#if rawLoading}
         <p class="muted">Chargement…</p>
       {:else if bytes}
-        {#if rawSize > LIMIT}<p class="muted">Affichage limité aux 64 premiers Kio</p>{/if}
+        {#if job.size > LIMIT}<p class="muted">Affichage limité aux 64 premiers Kio</p>{/if}
         {#if asText !== null}
           <pre class="text">{asText}</pre>
         {:else}

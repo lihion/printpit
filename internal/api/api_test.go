@@ -288,3 +288,18 @@ func TestUIFallbackAndUnknownAPI(t *testing.T) {
 	resp, _ = e2.do(t, "GET", "/", "")
 	assert.Equal(t, 404, resp.StatusCode)
 }
+
+func TestPresetsLowerCamelKeys(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	resp, b := e.do(t, "GET", "/api/v1/presets", "")
+	require.Equal(t, 200, resp.StatusCode)
+	var list []map[string]any
+	require.NoError(t, json.Unmarshal(b, &list))
+	require.NotEmpty(t, list)
+	for _, p := range list {
+		assert.Contains(t, p, "id")
+		assert.Contains(t, p, "label")
+		assert.Contains(t, p, "printer")
+		assert.NotContains(t, p, "ID")
+	}
+}

@@ -2,9 +2,9 @@ package printer
 
 // Preset est un modèle d'imprimante prédéfini.
 type Preset struct {
-	ID      string
-	Label   string
-	Printer Printer
+	ID      string  `json:"id"`
+	Label   string  `json:"label"`
+	Printer Printer `json:"printer"`
 }
 
 // Presets retourne les modèles prédéfinis, dans un ordre stable.

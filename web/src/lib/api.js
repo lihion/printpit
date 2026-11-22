@@ -45,10 +45,22 @@ export const api = {
   deleteJob: (id) => request('DELETE', `/jobs/${enc(id)}`),
   deleteAllJobs: () => request('DELETE', '/jobs'),
   rawUrl: (id) => `/api/v1/jobs/${enc(id)}/raw`,
-  rawBytes: async (id) => {
+  // Lit au plus `limit` octets du contenu brut puis annule le flux (jamais le blob entier).
+  rawBytes: async (id, limit) => {
     const res = await fetch(`/api/v1/jobs/${enc(id)}/raw`);
     if (!res.ok) throw new ApiError(res.status, 'raw', 'Lecture du contenu brut impossible');
-    return res.arrayBuffer();
+    const reader = res.body.getReader();
+    const out = new Uint8Array(limit);
+    let n = 0;
+    while (n < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = Math.min(value.length, limit - n);
+      out.set(value.subarray(0, take), n);
+      n += take;
+    }
+    await reader.cancel().catch(() => {});
+    return out.subarray(0, n);
   },
 };
 
