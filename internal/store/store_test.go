@@ -234,3 +234,42 @@ func TestPurge(t *testing.T) {
 		require.Zero(t, n)
 	})
 }
+
+func TestDeleteJobsCountsOnlyRealDeletions(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	require.NoError(t, s.InsertJob(ctx, newJob("J1", "p", time.Now())))
+	// "GONE" a disparu entre-temps : il ne doit pas être compté.
+	n, err := s.deleteJobs(ctx, []string{"GONE", "J1"})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+}
+
+func TestDeleteJobKeepsRowWhenBlobRemovalFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("les permissions ne s'appliquent pas à root")
+	}
+	ctx := context.Background()
+	s := newStore(t)
+	for _, id := range []string{"J1", "J2"} {
+		_, _, err := s.WriteRaw(id, strings.NewReader("x"), 10)
+		require.NoError(t, err)
+		require.NoError(t, s.InsertJob(ctx, newJob(id, "p", time.Now())))
+	}
+	// Répertoire non modifiable : la suppression de J1/raw échoue.
+	dir := filepath.Join(s.dir, "jobs", "J1")
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	err := s.DeleteJob(ctx, "J1")
+	require.Error(t, err)
+	_, err = s.GetJob(ctx, "J1")
+	require.NoError(t, err, "la ligne doit subsister pour qu'une purge réessaie")
+
+	// Purge : continue malgré l'échec sur J1, supprime J2, renvoie l'erreur.
+	n, err := s.deleteJobs(ctx, []string{"J1", "J2"})
+	require.Error(t, err)
+	require.Equal(t, 1, n)
+	_, err = s.GetJob(ctx, "J2")
+	require.ErrorIs(t, err, ErrNotFound)
+}

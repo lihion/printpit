@@ -191,17 +191,18 @@ func (s *Store) ListJobs(ctx context.Context, f job.Filter) ([]job.Job, int, err
 	return out, total, rows.Err()
 }
 
-// DeleteJob supprime la ligne et le répertoire jobs/<id> ; ErrNotFound si la ligne n'existe pas.
+// DeleteJob supprime le répertoire jobs/<id> puis la ligne ; ErrNotFound si la ligne n'existe pas.
+// Le blob part en premier : en cas d'échec la ligne subsiste et une purge ultérieure réessaiera.
 func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	dir, err := s.jobDir(id)
 	if err != nil {
 		return err
 	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("suppression du blob du travail %q : %w", id, err)
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, id)
 	if err != nil {
-		return err
-	}
-	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
@@ -251,12 +252,27 @@ func (s *Store) Purge(ctx context.Context, maxJobs int, maxAge time.Duration, no
 			return 0, err
 		}
 	}
-	n := 0
+	ids := make([]string, 0, len(doomed))
 	for id := range doomed {
-		if err := s.DeleteJob(ctx, id); err != nil && !errors.Is(err, ErrNotFound) {
-			return n, err
-		}
-		n++
+		ids = append(ids, id)
 	}
-	return n, nil
+	return s.deleteJobs(ctx, ids)
+}
+
+// deleteJobs supprime chaque travail en continuant malgré les erreurs individuelles ;
+// renvoie le nombre de suppressions effectives (un travail déjà disparu n'est pas compté)
+// et les erreurs agrégées.
+func (s *Store) deleteJobs(ctx context.Context, ids []string) (int, error) {
+	n := 0
+	var errs []error
+	for _, id := range ids {
+		switch err := s.DeleteJob(ctx, id); {
+		case err == nil:
+			n++
+		case errors.Is(err, ErrNotFound):
+		default:
+			errs = append(errs, err)
+		}
+	}
+	return n, errors.Join(errs...)
 }
