@@ -1,10 +1,10 @@
 package raw
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"net"
+	"regexp"
 	"time"
 
 	"github.com/printpit/printpit/internal/detect"
@@ -16,11 +16,34 @@ const (
 	// decisionSize : taille du préfixe mémorisé avant de décider si la connexion
 	// est un travail ou de simples requêtes d'état (évite de prendre une requête
 	// coupée en deux lectures pour un travail).
+	readChunk = 32 << 10
+)
+
+// Seuils variables (abaissés par les tests).
+var (
 	decisionSize = 8 << 10
 	// maxStatusBuffer borne le tampon quand il ne contient que des requêtes d'état.
 	maxStatusBuffer = 1 << 20
-	readChunk       = 32 << 10
 )
+
+var (
+	// Requêtes ZPL seules ; espaces et fins de ligne entre requêtes ne sont pas des données d'impression.
+	zplOnlyQueries = regexp.MustCompile(`^(?:[ \t\r\n]*~H[SIQ][A-Z]{0,2})+[ \t\r\n]*$`)
+	// ESC/POS : LF est une commande d'avance papier, aucun octet étranger n'est toléré.
+	escposOnlyQueries = regexp.MustCompile(`(?s)^(?:\x10\x04.|\x1d\x61.)+$`)
+)
+
+// strictlyStatusQueries : data n'est faite que de requêtes d'état complètes
+// (au moins une), sans octet pouvant être une donnée d'impression.
+func strictlyStatusQueries(data []byte, kind printer.Kind) bool {
+	switch kind {
+	case printer.KindLabel:
+		return zplOnlyQueries.Match(data)
+	case printer.KindReceipt:
+		return escposOnlyQueries.Match(data)
+	}
+	return false
+}
 
 // resetConn ferme la connexion par un RST (SetLinger(0)).
 func resetConn(conn net.Conn) {
@@ -120,7 +143,7 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 				// coupée en fin de tampon est conservée pour la suite.
 				if keep := partialQueryTail(p.Kind, pending); len(pending) > keep {
 					body := pending[:len(pending)-keep]
-					if len(bytes.TrimSpace(body)) > 0 && detect.OnlyStatusQueries(body, p.Kind) {
+					if strictlyStatusQueries(body, p.Kind) {
 						pending = append([]byte(nil), pending[len(pending)-keep:]...)
 					}
 				}

@@ -339,12 +339,17 @@ func TestRawRespondsToStatusQueries(t *testing.T) {
 }
 
 func TestRawPersistentStatusPollingIsNotJob(t *testing.T) {
+	// Seuils abaissés : sans reset du préfixe, 6 Kio de ~HS (> 2 Kio) deviendraient un travail.
+	oldDecision, oldMax := raw.DecisionSize(), raw.MaxStatusBuffer()
+	raw.SetThresholds(1024, 2048)
+	t.Cleanup(func() { raw.SetThresholds(oldDecision, oldMax) })
+
 	port := freePort(t)
 	e := newEnv(t, map[string]int{"zebra": port})
 	e.waitListening(t, "zebra")
 
 	c := dial(t, port)
-	const polls = 2000 // 6 Kio d'abord, puis > 8 Kio cumulés
+	const polls = 2000
 	go func() {
 		for range polls {
 			if _, err := c.Write([]byte("~HS")); err != nil {
@@ -408,4 +413,29 @@ func TestRawStatusReflectsLiveFault(t *testing.T) {
 	n, err = c.Read(buf)
 	require.NoError(t, err)
 	assert.Contains(t, string(buf[:n]), "\x02030,1,0,")
+}
+
+func TestRawReceiptStatusThenTextKeepsLF(t *testing.T) {
+	port := freePort(t)
+	e := newEnv(t, map[string]int{"zebra": port})
+	e.waitListening(t, "zebra")
+	p := printer.Presets()[3].Printer
+	p.Slug, p.Name = "zebra", "zebra"
+	p.Raw = printer.RawConfig{Enabled: true, Port: port}
+	_, err := e.printers.Update(context.Background(), "zebra", p)
+	require.NoError(t, err)
+
+	c := dial(t, port)
+	_, err = c.Write([]byte("\x10\x04\x01\n"))
+	require.NoError(t, err)
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = io.ReadAtLeast(c, make([]byte, 1), 1)
+	require.NoError(t, err)
+	time.Sleep(50 * time.Millisecond)
+	_, err = c.Write([]byte("Bonjour\n"))
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+
+	jobs := e.waitJobs(t, 1)
+	assert.Contains(t, e.rawOf(t, jobs[0]), "\nBonjour\n")
 }
