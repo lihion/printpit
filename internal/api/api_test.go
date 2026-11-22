@@ -45,6 +45,9 @@ func (e *env) do(t *testing.T, method, path, body string) (*http.Response, []byt
 	t.Helper()
 	req, err := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))
 	require.NoError(t, err)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
@@ -302,4 +305,44 @@ func TestPresetsLowerCamelKeys(t *testing.T) {
 		assert.Contains(t, p, "printer")
 		assert.NotContains(t, p, "ID")
 	}
+}
+
+func TestMutationsRequireJSONContentType(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	for _, tc := range []struct{ method, path, ctype string }{
+		{"POST", "/api/v1/printers", "text/plain"},
+		{"POST", "/api/v1/printers", "application/x-www-form-urlencoded"},
+		{"POST", "/api/v1/printers", ""},
+		{"PUT", "/api/v1/printers/z1/fault", "text/plain"},
+	} {
+		req, err := http.NewRequest(tc.method, e.srv.URL+tc.path, strings.NewReader(`{"type":"offline"}`))
+		require.NoError(t, err)
+		if tc.ctype != "" {
+			req.Header.Set("Content-Type", tc.ctype)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.Equal(t, http.StatusUnsupportedMediaType, resp.StatusCode, tc.ctype)
+		require.JSONEq(t, `{"error":"unsupported_media_type","message":"Content-Type application/json requis"}`, string(b))
+	}
+	// Les paramètres de type média sont acceptés.
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/printers", strings.NewReader(`{"slug":"a","inconnu":1}`))
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestPutPrinterIgnoresListenerField(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	resp, _ := e.do(t, "POST", "/api/v1/printers", `{"preset":"zebra-zd421-203","slug":"z1","raw":{"enabled":true,"port":9160}}`)
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+
+	resp, b := e.do(t, "GET", "/api/v1/printers/z1", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, b = e.do(t, "PUT", "/api/v1/printers/z1", string(b))
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(b))
 }

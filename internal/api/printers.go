@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/printpit/printpit/internal/printer"
@@ -59,12 +60,17 @@ func (s *server) createPrinter(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) updatePrinter(w http.ResponseWriter, r *http.Request) {
-	var p printer.Printer
-	if err := decodeBody(r, &p); err != nil {
+	// « listener » (état en lecture seule, renvoyé par GET) est accepté et ignoré
+	// pour qu'un GET puis un PUT du même document fonctionne.
+	var body struct {
+		printer.Printer
+		Listener json.RawMessage `json:"listener"`
+	}
+	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	updated, err := s.Printers.Update(r.Context(), r.PathValue("slug"), p)
+	updated, err := s.Printers.Update(r.Context(), r.PathValue("slug"), body.Printer)
 	if err != nil {
 		writeErr(w, err)
 		return

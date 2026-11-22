@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 
 	"github.com/printpit/printpit/internal/events"
@@ -68,7 +69,22 @@ func NewServer(deps Deps, ui http.Handler) http.Handler {
 			writeError(w, http.StatusNotFound, "not_found", "route inconnue")
 		})
 	}
-	return basicAuth(deps.AuthUser, deps.AuthPass, mux)
+	return basicAuth(deps.AuthUser, deps.AuthPass, requireJSON(mux))
+}
+
+// requireJSON protège contre le CSRF : un formulaire HTML ne peut pas émettre
+// application/json sans prévol CORS, donc POST et PUT l'exigent (415 sinon).
+func requireJSON(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost || r.Method == http.MethodPut {
+			mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || mt != "application/json" {
+				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type application/json requis")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
