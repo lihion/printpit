@@ -38,7 +38,10 @@
     load();
     loadPrinters();
     const off = onEvent((type) => {
-      if (type.startsWith('job')) debounced(load);
+      if (type === 'resync') {
+        load();
+        loadPrinters();
+      } else if (type.startsWith('job')) debounced(load);
       else if (type.startsWith('printer')) loadPrinters();
     });
     return () => {

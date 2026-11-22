@@ -6,6 +6,8 @@
   let { printer, onsaved, oncancel } = $props();
 
   let presets = $state([]);
+  // Ports Raw déjà pris par une imprimante dont Raw est actif.
+  let usedPorts = $state([]);
   let error = $state('');
   // Valeur initiale voulue : le formulaire est recréé à chaque ouverture.
   // svelte-ignore state_referenced_locally
@@ -42,14 +44,24 @@
     }
     try {
       presets = await api.presets();
+      const existing = await api.printers();
+      usedPorts = existing.filter((p) => p.raw?.enabled).map((p) => p.raw.port);
     } catch (e) {
       error = e.message;
     }
   });
 
+  // Premier port Raw libre à partir de 9100.
+  function firstFreeRawPort() {
+    let port = 9100;
+    while (usedPorts.includes(port)) port++;
+    return port;
+  }
+
   function choose(preset) {
     f = fromPrinter(preset?.printer ?? {});
     if (preset) f.slug = preset.id;
+    f.rawPort = firstFreeRawPort();
     step = 'form';
   }
 

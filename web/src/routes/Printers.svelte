@@ -31,7 +31,7 @@
   }
   onMount(() => {
     load();
-    return onEvent((t) => t.startsWith('printer') && load());
+    return onEvent((t) => (t.startsWith('printer') || t === 'resync') && load());
   });
 
   const uri = (p) => `socket://${location.hostname}:${p.raw.port}`;

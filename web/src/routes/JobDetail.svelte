@@ -41,11 +41,23 @@
     }
   }
 
+  // Retire une séquence UTF-8 incomplète en fin de tampon (au plus 3 octets).
+  function trimIncompleteUtf8(b) {
+    for (let back = 1; back <= Math.min(3, b.length); back++) {
+      const c = b[b.length - back];
+      if ((c & 0xc0) === 0x80) continue; // octet de continuation : remonter
+      const need = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+      return need > back ? b.subarray(0, b.length - back) : b;
+    }
+    return b;
+  }
+
   // Texte « imprimable » : ASCII visible, tabulations et sauts de ligne, ou UTF-8 valide.
   const asText = $derived.by(() => {
     if (!bytes) return null;
     try {
-      const s = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      // Un aperçu coupé à la limite peut finir au milieu d'un caractère UTF-8 : on retire cette fin incomplète.
+      const s = new TextDecoder('utf-8', { fatal: true }).decode(trimIncompleteUtf8(bytes));
       // eslint-disable-next-line no-control-regex
       return /[\x00-\x08\x0e-\x1f\x7f]/.test(s) ? null : s;
     } catch {

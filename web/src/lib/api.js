@@ -80,8 +80,19 @@ let source = null;
 export function startEvents() {
   if (source) return;
   source = new EventSource('/api/v1/events');
-  source.onopen = () => setLost(false);
-  source.onerror = () => setLost(true); // le navigateur se reconnecte seul
+  let hadError = false;
+  source.onopen = () => {
+    setLost(false);
+    // Après une coupure, des événements ont pu être manqués : les vues rechargent leurs listes.
+    if (hadError) {
+      hadError = false;
+      listeners.forEach((fn) => fn('resync', null));
+    }
+  };
+  source.onerror = () => {
+    hadError = true;
+    setLost(true); // le navigateur se reconnecte seul
+  };
   for (const t of TYPES) {
     source.addEventListener(t, (e) => {
       let data = null;
