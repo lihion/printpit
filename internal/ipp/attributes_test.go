@@ -110,7 +110,7 @@ func TestRollMedia(t *testing.T) {
 	def := find(attrs, "media-col-default").Values[0].V.(goipp.Collection)
 	dsize := colInts(def, "media-size").(goipp.Collection)
 	assert.Equal(t, goipp.Integer(327600), colInts(dsize, "y-dimension"))
-	assert.Equal(t, goipp.String("roll"), colInts(def, "media-source"))
+	assert.Equal(t, goipp.String("main-roll"), colInts(def, "media-source"))
 	assert.ElementsMatch(t, []string{"roll_max_80x3276mm", "roll_min_80x25.4mm"}, strs(t, attrs, "media-supported"))
 	// support personnalisé
 	c := printer.Printer{Media: []printer.Media{{Name: "x", WidthMM: 50, HeightMM: 30}}}
@@ -180,6 +180,50 @@ func TestDocumentFormatsZebra(t *testing.T) {
 }
 
 func TestURFString(t *testing.T) {
-	assert.Equal(t, "W8,SRGB24,CP1,RS300-600,DM1", URFString(preset(t, "office-a4")))
-	assert.Equal(t, "W8,CP1,RS203", URFString(preset(t, "zebra-zd421-203")))
+	assert.Equal(t, "V1.4,W8,SRGB24,CP1,IS1,MT1,RS300-600,DM1", URFString(preset(t, "office-a4")))
+	assert.Equal(t, "V1.4,W8,CP1,RS203", URFString(preset(t, "zebra-zd421-203")))
+}
+
+func TestURFThreeResolutions(t *testing.T) {
+	p := preset(t, "office-a4")
+	p.Resolutions = []int{600, 150, 300, 300}
+	assert.Equal(t, "V1.4,W8,SRGB24,CP1,IS1,MT1,RS150-300-600,DM1", URFString(p))
+}
+
+func TestRound1Attributes(t *testing.T) {
+	p := preset(t, "office-a4")
+	attrs := PrinterAttributes(info(p), nil)
+	ops := find(attrs, "operations-supported")
+	var codes []goipp.Value
+	for _, v := range ops.Values {
+		codes = append(codes, v.V)
+	}
+	assert.Contains(t, codes, goipp.Integer(0x3B))
+	assert.Contains(t, codes, goipp.Integer(0x39))
+	assert.Contains(t, codes, goipp.Integer(0x05))
+	for _, n := range []string{"media-col-supported", "printer-config-change-time", "printer-state-change-time",
+		"printer-current-time", "printer-get-attributes-supported", "which-jobs-supported", "job-ids-supported",
+		"multiple-document-handling-supported", "pages-per-minute", "pages-per-minute-color", "color-supported",
+		"pdf-versions-supported"} {
+		assert.NotNil(t, find(attrs, n), n)
+	}
+	assert.Nil(t, find(attrs, "printer-icons"))
+	assert.Equal(t, []string{"auto", "color", "monochrome"}, strs(t, attrs, "print-color-mode-supported"))
+	assert.Equal(t, []string{"true"}, strs(t, attrs, "printer-is-accepting-jobs"))
+
+	z := preset(t, "zebra-zd421-203")
+	za := PrinterAttributes(info(z), nil)
+	assert.Equal(t, []string{"auto", "monochrome"}, strs(t, za, "print-color-mode-supported"))
+	assert.Equal(t, []string{"monochrome"}, strs(t, za, "print-color-mode-default"))
+	assert.Nil(t, find(za, "pages-per-minute-color"))
+	assert.Equal(t, []string{"10"}, strs(t, za, "pages-per-minute"))
+	assert.Equal(t, []string{"main"}, strs(t, za, "media-source-supported"))
+
+	z.Fault = &printer.Fault{Type: printer.FaultOffline}
+	assert.Equal(t, []string{"false"}, strs(t, PrinterAttributes(info(z), nil), "printer-is-accepting-jobs"))
+}
+
+func TestDeviceID(t *testing.T) {
+	p := printer.Printer{Make: "A;B", Model: "C:D", Languages: []printer.Language{printer.LangZPL, printer.LangPDF}}
+	assert.Equal(t, "MFG:AB;MDL:CD;CMD:PDF,PWGRaster,URF,ZPL;", deviceID(p))
 }

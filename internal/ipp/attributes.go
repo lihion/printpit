@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/OpenPrinting/goipp"
 	"github.com/printpit/printpit/internal/printer"
@@ -17,7 +18,8 @@ type PrinterInfo struct {
 	StateReasons []string
 	State        int // 3 inactive, 4 en cours, 5 arrêtée
 	JobsQueued   int
-	UpTime       int // secondes
+	UpTime       int       // secondes
+	Now          time.Time // heure courante (printer-current-time) ; zéro = time.Now()
 }
 
 func kw(name string, vals ...string) goipp.Attribute { return strAttr(name, goipp.TagKeyword, vals) }
@@ -130,7 +132,7 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	var ops []int
 	for _, op := range []goipp.Op{
 		goipp.OpPrintJob, goipp.OpValidateJob, goipp.OpCreateJob, goipp.OpSendDocument,
-		goipp.OpCancelJob, goipp.OpGetJobAttributes, goipp.OpGetJobs,
+		goipp.OpCancelJob, goipp.OpCloseJob, goipp.OpCancelMyJobs, goipp.OpGetJobAttributes, goipp.OpGetJobs,
 		goipp.OpGetPrinterAttributes, goipp.OpIdentifyPrinter,
 	} {
 		ops = append(ops, int(op))
@@ -157,10 +159,10 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	}
 	add(kw("output-bin-default", bin))
 	add(kw("output-bin-supported", bin))
-	colorModes, colorDefault := []string{"monochrome"}, "monochrome"
+	colorModes, colorDefault := []string{"auto", "monochrome"}, "monochrome"
 	docTypes := []string{"sgray_8"}
 	if p.Color {
-		colorModes, colorDefault = []string{"monochrome", "color", "auto"}, "auto"
+		colorModes, colorDefault = []string{"auto", "color", "monochrome"}, "auto"
 		docTypes = append(docTypes, "srgb_8")
 	}
 	add(kw("print-color-mode-default", colorDefault))
@@ -217,13 +219,15 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 		add(intsAttr("media-"+side+"-margin-supported", goipp.TagInteger, mg))
 	}
 	add(kw("media-source-supported", mediaSource(kind)))
+	add(kw("media-col-supported", "media-size", "media-top-margin", "media-bottom-margin",
+		"media-left-margin", "media-right-margin", "media-source", "media-type"))
 	add(kw("media-type-supported", mediaType(kind)))
 
 	// Description de l'imprimante.
 	add(strAttr("printer-device-id", goipp.TagText, []string{deviceID(p)}))
 	add(goipp.MakeAttr("printer-geo-location", goipp.TagUnknown, goipp.Void{}))
 	text("printer-info", p.Name)
-	boolean("printer-is-accepting-jobs", true)
+	boolean("printer-is-accepting-jobs", p.Fault == nil || p.Fault.Type != printer.FaultOffline)
 	text("printer-location", p.Location)
 	text("printer-make-and-model", strings.TrimSpace(p.Make+" "+p.Model))
 	if info.AdminURL != "" {
@@ -236,6 +240,30 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	add(intsAttr("printer-up-time", goipp.TagInteger, upTime))
 	add(strAttr("printer-uri-supported", goipp.TagURI, info.URIs))
 	add(strAttr("printer-uuid", goipp.TagURI, []string{"urn:uuid:" + p.UUID}))
+	// Pas de suivi d'horodatage : les changements de configuration et d'état
+	// sont rapportés à l'instant du démarrage (secondes d'uptime, comme printer-up-time).
+	add(intsAttr("printer-config-change-time", goipp.TagInteger, upTime))
+	add(intsAttr("printer-state-change-time", goipp.TagInteger, upTime))
+	now := info.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	add(goipp.MakeAttr("printer-current-time", goipp.TagDateTime, goipp.Time{Time: now}))
+	add(kw("printer-get-attributes-supported", "document-format"))
+	add(kw("which-jobs-supported", "completed", "not-completed"))
+	boolean("job-ids-supported", true)
+	add(kw("multiple-document-handling-supported", "separate-documents-uncollated-copies", "separate-documents-collated-copies"))
+	ppm := 10
+	if kind == printer.KindDocument {
+		ppm = 20
+	}
+	add(intsAttr("pages-per-minute", goipp.TagInteger, ppm))
+	if p.Color {
+		add(intsAttr("pages-per-minute-color", goipp.TagInteger, ppm))
+	}
+	boolean("color-supported", p.Color)
+	add(kw("pdf-versions-supported", "adobe-1.3", "adobe-1.4", "adobe-1.5", "adobe-1.6", "adobe-1.7", "iso-32000-1_2008"))
+	// printer-icons est volontairement omis : l'IHM ne sert pas encore d'icône.
 	add(intsAttr("queued-job-count", goipp.TagInteger, info.JobsQueued))
 	add(kw("uri-authentication-supported", slices.Repeat([]string{"none"}, len(info.URIs))...))
 	var sec []string
@@ -256,12 +284,14 @@ var cmdNames = map[printer.Language]string{
 	printer.LangEPL: "EPL", printer.LangESCPOS: "ESCPOS", printer.LangText: "TEXT",
 }
 
+var idCleaner = strings.NewReplacer(";", "", ":", "")
+
 func deviceID(p printer.Printer) string {
-	var cmds []string
+	cmds := []string{"PDF", "PWGRaster", "URF"}
 	for _, l := range p.Languages {
-		if c, ok := cmdNames[l]; ok {
+		if c, ok := cmdNames[l]; ok && !slices.Contains(cmds, c) {
 			cmds = append(cmds, c)
 		}
 	}
-	return "MFG:" + p.Make + ";MDL:" + p.Model + ";CMD:" + strings.Join(cmds, ",") + ";"
+	return "MFG:" + idCleaner.Replace(p.Make) + ";MDL:" + idCleaner.Replace(p.Model) + ";CMD:" + strings.Join(cmds, ",") + ";"
 }

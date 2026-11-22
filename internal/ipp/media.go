@@ -84,10 +84,10 @@ func inferKind(m printer.Media) printer.Kind {
 	}
 }
 
-// mediaSource : « roll » pour les tickets, « main » sinon (documents et étiquettes).
+// mediaSource : « main-roll » pour les tickets, « main » sinon (documents et étiquettes).
 func mediaSource(k printer.Kind) string {
 	if k == printer.KindReceipt {
-		return "roll"
+		return "main-roll"
 	}
 	return "main"
 }
@@ -154,18 +154,24 @@ func URFString(p printer.Printer) string {
 }
 
 func urfValues(p printer.Printer) []string {
-	v := []string{"W8"}
+	v := []string{"V1.4", "W8"}
 	if p.Color {
 		v = append(v, "SRGB24")
 	}
 	v = append(v, "CP1")
-	if len(p.Resolutions) > 0 {
-		lo, hi := slices.Min(p.Resolutions), slices.Max(p.Resolutions)
-		if lo == hi {
-			v = append(v, fmt.Sprintf("RS%d", lo))
-		} else {
-			v = append(v, fmt.Sprintf("RS%d-%d", lo, hi))
+	if p.Kind == printer.KindDocument {
+		v = append(v, "IS1", "MT1")
+	}
+	// RS est une liste de résolutions séparées par « - » (triées, sans doublon).
+	res := slices.Clone(p.Resolutions)
+	slices.Sort(res)
+	res = slices.Compact(res)
+	if len(res) > 0 {
+		parts := make([]string, len(res))
+		for i, r := range res {
+			parts[i] = strconv.Itoa(r)
 		}
+		v = append(v, "RS"+strings.Join(parts, "-"))
 	}
 	if p.Duplex {
 		v = append(v, "DM1")
