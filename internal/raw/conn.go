@@ -86,6 +86,10 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(m.idle))
+		if m.ctx.Err() != nil {
+			// Arrêt demandé entre-temps : ne pas écraser l'interruption posée par shutdown.
+			_ = conn.SetReadDeadline(time.Now())
+		}
 		n, err := conn.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]

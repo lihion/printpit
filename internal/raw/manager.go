@@ -4,6 +4,7 @@ package raw
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -62,6 +63,11 @@ type Manager struct {
 
 	wg  sync.WaitGroup
 	ctx context.Context
+
+	// conns : connexions actives, pour les interrompre à l'arrêt.
+	connMu   sync.Mutex
+	conns    map[net.Conn]struct{}
+	stopping bool
 }
 
 // NewManager crée un gestionnaire ; idle est le délai sans octet qui termine un travail.
@@ -78,12 +84,15 @@ func NewManager(printers *printer.Service, jobs *job.Service, bus *events.Bus, i
 		listeners: map[string]*listener{},
 		errs:      map[string]string{},
 		queries:   map[string]*atomic.Int64{},
+		conns:     map[net.Conn]struct{}{},
 	}
 }
 
 // Run applique l'état courant puis suit les événements d'imprimantes jusqu'à
 // l'annulation de ctx ; à la sortie, ferme les listeners et attend les connexions en cours.
 func (m *Manager) Run(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	m.ctx = ctx
 	events, cancel := m.bus.Subscribe(64)
 	defer cancel()
@@ -92,8 +101,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			m.closeAll()
-			m.wg.Wait()
+			m.shutdown(stop)
 			return nil
 		case e, ok := <-events:
 			if !ok {
@@ -195,19 +203,69 @@ func (m *Manager) closeAll() {
 	}
 }
 
-// accept boucle sur les connexions entrantes jusqu'à la fermeture du listener.
+// shutdown ferme les listeners puis force la fin des lectures en cours (comme
+// un délai d'inactivité : les octets déjà reçus sont tout de même capturés)
+// et attend la fin des connexions.
+func (m *Manager) shutdown(stop context.CancelFunc) {
+	stop()
+	m.closeAll()
+	m.connMu.Lock()
+	m.stopping = true
+	for c := range m.conns {
+		_ = c.SetReadDeadline(time.Now())
+	}
+	m.connMu.Unlock()
+	m.wg.Wait()
+}
+
+// track enregistre une connexion active ; à l'arrêt, elle est aussitôt interrompue.
+func (m *Manager) track(c net.Conn) {
+	m.connMu.Lock()
+	defer m.connMu.Unlock()
+	m.conns[c] = struct{}{}
+	if m.stopping {
+		_ = c.SetReadDeadline(time.Now())
+	}
+}
+
+func (m *Manager) untrack(c net.Conn) {
+	m.connMu.Lock()
+	defer m.connMu.Unlock()
+	delete(m.conns, c)
+}
+
+// serve accepte les connexions jusqu'à la fermeture du listener. Une erreur
+// transitoire (EMFILE, ECONNABORTED…) est journalisée puis réessayée avec un
+// délai croissant (5 ms à 1 s) ; seule la fermeture du listener termine la boucle.
+func (m *Manager) serve(ln net.Listener, onConn func(net.Conn)) {
+	backoff := 5 * time.Millisecond
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			m.logger.Warn("accept Raw en échec, nouvel essai", "err", err, "delai", backoff)
+			time.Sleep(backoff)
+			backoff = min(backoff*2, time.Second)
+			continue
+		}
+		backoff = 5 * time.Millisecond
+		onConn(conn)
+	}
+}
+
+// accept boucle sur les connexions entrantes d'un listener d'imprimante.
 func (m *Manager) accept(slug string, l *listener) {
 	defer m.wg.Done()
-	for {
-		conn, err := l.ln.Accept()
-		if err != nil {
-			return
-		}
+	m.serve(l.ln, func(conn net.Conn) {
+		m.track(conn)
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
+			defer m.untrack(conn)
 			defer conn.Close()
 			m.handle(slug, conn)
 		}()
-	}
+	})
 }

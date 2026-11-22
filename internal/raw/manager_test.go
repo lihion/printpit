@@ -267,3 +267,58 @@ func TestRawStatusOnlyIsNotJob(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
 }
+
+func TestRunShutdownWithChattyClient(t *testing.T) {
+	port := freePort(t)
+	st, err := store.Open(t.TempDir())
+	require.NoError(t, err)
+	defer st.Close()
+	bus := events.NewBus()
+	ps := printer.NewService(st, bus)
+	require.NoError(t, ps.Load(context.Background()))
+	p := printer.Presets()[1].Printer
+	p.Slug, p.Name = "zebra", "zebra"
+	p.Raw = printer.RawConfig{Enabled: true, Port: port}
+	_, err = ps.Create(context.Background(), p)
+	require.NoError(t, err)
+	js := job.NewService(st, ps, bus, 1<<20, time.Now)
+	mgr := raw.NewManager(ps, js, bus, testIdle, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = mgr.Run(ctx); close(done) }()
+	require.Eventually(t, func() bool { return mgr.Status("zebra").Listening }, 2*time.Second, 10*time.Millisecond)
+
+	c := dial(t, port)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // un octet bien plus souvent que le délai d'inactivité
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				if _, err := c.Write([]byte("A")); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	time.Sleep(400 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run ne rend pas la main avec un client bavard")
+	}
+
+	jobs, _, err := js.List(context.Background(), job.Filter{})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	rc, err := st.OpenRaw(jobs[0].ID)
+	require.NoError(t, err)
+	defer rc.Close()
+	b, _ := io.ReadAll(rc)
+	require.NotEmpty(t, b)
+	assert.Equal(t, strings.Repeat("A", len(b)), string(b))
+}
