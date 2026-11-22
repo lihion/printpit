@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -27,6 +28,7 @@ type Store interface {
 	ListJobs(ctx context.Context, f Filter) ([]Job, int, error)
 	DeleteJob(ctx context.Context, id string) error
 	DeleteAllJobs(ctx context.Context) error
+	MaxNumber(ctx context.Context) (int64, error)
 }
 
 // PrinterLookup donne accès aux imprimantes et à la levée de leurs pannes.
@@ -41,6 +43,7 @@ type IngestRequest struct {
 	Attributes                                        map[string]string
 	Body                                              io.Reader
 	Fault                                             *printer.Fault // panne déjà consommée par le protocole (nil = aucune)
+	Number                                            int64          // numéro déjà réservé par le protocole (0 = attribuer automatiquement)
 }
 
 // Service gère le cycle de vie des travaux capturés.
@@ -50,6 +53,8 @@ type Service struct {
 	bus      *events.Bus
 	maxSize  int64
 	now      func() time.Time
+
+	lastNumber atomic.Int64 // dernier numéro attribué
 
 	entropyMu sync.Mutex
 	entropy   *ulid.MonotonicEntropy
@@ -74,6 +79,22 @@ func NewService(st Store, printers PrinterLookup, bus *events.Bus, maxSize int64
 	})
 	return s
 }
+
+// Init amorce le compteur de numéros à partir du plus grand numéro en base.
+// À appeler une fois au démarrage, avant toute réception : sans Init le
+// compteur démarre à 1, ce qui n'est correct que sur une base vide.
+func (s *Service) Init(ctx context.Context) error {
+	n, err := s.store.MaxNumber(ctx)
+	if err != nil {
+		return fmt.Errorf("lecture du dernier numéro de travail : %w", err)
+	}
+	s.lastNumber.Store(n)
+	return nil
+}
+
+// ReserveNumber réserve atomiquement le prochain numéro de travail (à passer
+// ensuite dans IngestRequest.Number). Un numéro réservé puis non utilisé laisse un trou.
+func (s *Service) ReserveNumber() int64 { return s.lastNumber.Add(1) }
 
 // newID produit un ULID monotone (sûr en concurrence).
 func (s *Service) newID(t time.Time) (string, error) {
@@ -112,6 +133,10 @@ func faultOutcome(f *printer.Fault) (Status, string) {
 // éventuelle, enregistre le travail et publie job.created.
 func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 	received := s.now()
+	number := req.Number
+	if number <= 0 {
+		number = s.ReserveNumber()
+	}
 	id, err := s.newID(received)
 	if err != nil {
 		return Job{}, fmt.Errorf("génération de l'identifiant : %w", err)
@@ -150,6 +175,7 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 
 	j := Job{
 		ID:             id,
+		Number:         number,
 		PrinterSlug:    req.PrinterSlug,
 		Protocol:       req.Protocol,
 		ClientAddr:     req.ClientAddr,

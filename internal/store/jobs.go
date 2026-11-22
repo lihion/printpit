@@ -76,6 +76,49 @@ func (s *Store) OpenRaw(id string) (io.ReadCloser, error) {
 	return f, nil
 }
 
+// numberArg stocke NULL pour un numéro non attribué (0) : l'index unique tolère plusieurs NULL.
+func numberArg(n int64) any {
+	if n == 0 {
+		return nil
+	}
+	return n
+}
+
+// scanJob décode un travail depuis (data, number) ; la colonne fait foi pour le numéro.
+func scanJob(data string, number sql.NullInt64) (job.Job, error) {
+	var j job.Job
+	if err := json.Unmarshal([]byte(data), &j); err != nil {
+		return job.Job{}, err
+	}
+	j.Number = number.Int64
+	return j, nil
+}
+
+// GetJobByNumber renvoie le travail portant ce numéro, ou ErrNotFound.
+func (s *Store) GetJobByNumber(ctx context.Context, n int64) (job.Job, error) {
+	var (
+		data string
+		num  sql.NullInt64
+	)
+	err := s.db.QueryRowContext(ctx, `SELECT data, number FROM jobs WHERE number = ?`, n).Scan(&data, &num)
+	if errors.Is(err, sql.ErrNoRows) {
+		return job.Job{}, fmt.Errorf("travail n°%d : %w", n, ErrNotFound)
+	}
+	if err != nil {
+		return job.Job{}, err
+	}
+	return scanJob(data, num)
+}
+
+// MaxNumber renvoie le plus grand numéro attribué (0 si aucun travail).
+func (s *Store) MaxNumber(ctx context.Context) (int64, error) {
+	var n sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(number) FROM jobs`).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n.Int64, nil
+}
+
 // InsertJob enregistre un nouveau travail ; l'identifiant est fourni par l'appelant.
 func (s *Store) InsertJob(ctx context.Context, j job.Job) error {
 	if !idRe.MatchString(j.ID) {
@@ -86,8 +129,8 @@ func (s *Store) InsertJob(ctx context.Context, j job.Job) error {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO jobs (id, printer, status, language, received_at, data) VALUES (?, ?, ?, ?, ?, ?)`,
-		j.ID, j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data))
+		`INSERT INTO jobs (id, number, printer, status, language, received_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		j.ID, numberArg(j.Number), j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data))
 	return err
 }
 
@@ -98,8 +141,8 @@ func (s *Store) UpdateJob(ctx context.Context, j job.Job) error {
 		return err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE jobs SET printer = ?, status = ?, language = ?, received_at = ?, data = ? WHERE id = ?`,
-		j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data), j.ID)
+		`UPDATE jobs SET number = ?, printer = ?, status = ?, language = ?, received_at = ?, data = ? WHERE id = ?`,
+		numberArg(j.Number), j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data), j.ID)
 	if err != nil {
 		return err
 	}
@@ -111,19 +154,18 @@ func (s *Store) UpdateJob(ctx context.Context, j job.Job) error {
 
 // GetJob renvoie le travail ou ErrNotFound.
 func (s *Store) GetJob(ctx context.Context, id string) (job.Job, error) {
-	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM jobs WHERE id = ?`, id).Scan(&data)
+	var (
+		data string
+		num  sql.NullInt64
+	)
+	err := s.db.QueryRowContext(ctx, `SELECT data, number FROM jobs WHERE id = ?`, id).Scan(&data, &num)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job.Job{}, fmt.Errorf("travail %q : %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return job.Job{}, err
 	}
-	var j job.Job
-	if err := json.Unmarshal([]byte(data), &j); err != nil {
-		return job.Job{}, err
-	}
-	return j, nil
+	return scanJob(data, num)
 }
 
 // ListJobs renvoie les travaux filtrés (plus récents d'abord) et le total sans Limit/Offset.
@@ -162,7 +204,7 @@ func (s *Store) ListJobs(ctx context.Context, f job.Filter) ([]job.Job, int, err
 		return nil, 0, err
 	}
 
-	query := `SELECT data FROM jobs` + where + ` ORDER BY received_at DESC, id DESC`
+	query := `SELECT data, number FROM jobs` + where + ` ORDER BY received_at DESC, id DESC`
 	qargs := append([]any{}, args...)
 	if f.Limit > 0 {
 		query += ` LIMIT ? OFFSET ?`
@@ -178,12 +220,15 @@ func (s *Store) ListJobs(ctx context.Context, f job.Filter) ([]job.Job, int, err
 	defer rows.Close()
 	out := []job.Job{}
 	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
+		var (
+			data string
+			num  sql.NullInt64
+		)
+		if err := rows.Scan(&data, &num); err != nil {
 			return nil, 0, err
 		}
-		var j job.Job
-		if err := json.Unmarshal([]byte(data), &j); err != nil {
+		j, err := scanJob(data, num)
+		if err != nil {
 			return nil, 0, err
 		}
 		out = append(out, j)

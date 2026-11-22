@@ -41,6 +41,10 @@ var migrations = []string{
 	);
 	CREATE INDEX jobs_received_at ON jobs (received_at);
 	CREATE INDEX jobs_printer_received_at ON jobs (printer, received_at);`,
+	// Migration 2 : numéro de travail ; les lignes existantes reçoivent leur rowid.
+	`ALTER TABLE jobs ADD COLUMN number INTEGER;
+	UPDATE jobs SET number = rowid;
+	CREATE UNIQUE INDEX jobs_number ON jobs (number);`,
 }
 
 // Open ouvre (ou crée) dataDir/printpit.db et dataDir/jobs/, puis applique les migrations.

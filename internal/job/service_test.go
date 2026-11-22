@@ -352,3 +352,35 @@ func TestReleaseHeldContinuesOnError(t *testing.T) {
 		}
 	}
 }
+
+func ingestOne(t *testing.T, svc *job.Service, req job.IngestRequest) job.Job {
+	t.Helper()
+	req.PrinterSlug, req.Protocol, req.Body = "p", "raw", strings.NewReader("^XA^XZ")
+	j, err := svc.Ingest(context.Background(), req)
+	require.NoError(t, err)
+	return j
+}
+
+func TestIngestAssignsIncreasingNumbers(t *testing.T) {
+	svc, st, _, fp := newService(t, 1<<20)
+	require.NoError(t, svc.Init(context.Background()))
+	for want := int64(1); want <= 3; want++ {
+		assert.Equal(t, want, ingestOne(t, svc, job.IngestRequest{}).Number)
+	}
+	// Redémarrage du service sur le même store.
+	svc2 := job.NewService(st, fp, events.NewBus(), 1<<20, time.Now)
+	require.NoError(t, svc2.Init(context.Background()))
+	assert.EqualValues(t, 4, ingestOne(t, svc2, job.IngestRequest{}).Number)
+	got, err := st.GetJobByNumber(context.Background(), 4)
+	require.NoError(t, err)
+	assert.EqualValues(t, 4, got.Number)
+}
+
+func TestIngestUsesReservedNumber(t *testing.T) {
+	svc, _, _, _ := newService(t, 1<<20)
+	require.NoError(t, svc.Init(context.Background()))
+	n := svc.ReserveNumber()
+	assert.EqualValues(t, 1, n)
+	assert.Equal(t, n, ingestOne(t, svc, job.IngestRequest{Number: n}).Number)
+	assert.EqualValues(t, 2, ingestOne(t, svc, job.IngestRequest{}).Number)
+}

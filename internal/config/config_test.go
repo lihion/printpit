@@ -36,3 +36,31 @@ func TestLoadAuthAndInvalid(t *testing.T) {
 	_, err = Load(env(map[string]string{"PRINTPIT_RAW_IDLE_TIMEOUT": "abc"}))
 	assert.ErrorContains(t, err, "PRINTPIT_RAW_IDLE_TIMEOUT")
 }
+
+func TestLoadNetworkDefaults(t *testing.T) {
+	c, err := Load(env(map[string]string{"PRINTPIT_HOSTNAME": "Mon-Hote.Example.COM"}))
+	require.NoError(t, err)
+	assert.Equal(t, ":631", c.IPPAddr)
+	assert.Equal(t, ":515", c.LPDAddr)
+	assert.Equal(t, ":161", c.SNMPAddr)
+	assert.True(t, c.MDNS)
+	assert.Empty(t, c.MDNSIface)
+	assert.Empty(t, c.TLSCert)
+	assert.Empty(t, c.TLSKey)
+	assert.Equal(t, "public", c.SNMPCommunity)
+	assert.Equal(t, "mon-hote", c.Hostname)
+
+	c, err = Load(func(string) string { return "" })
+	require.NoError(t, err)
+	assert.NotEmpty(t, c.Hostname)
+	assert.NotContains(t, c.Hostname, ".")
+
+	c, err = Load(env(map[string]string{"PRINTPIT_MDNS": "false", "PRINTPIT_LPD_ADDR": "off", "PRINTPIT_IPP_ADDR": ":6310"}))
+	require.NoError(t, err)
+	assert.False(t, c.MDNS)
+	assert.Empty(t, c.LPDAddr)
+	assert.Equal(t, ":6310", c.IPPAddr)
+
+	_, err = Load(env(map[string]string{"PRINTPIT_MDNS": "peut-être"}))
+	require.ErrorContains(t, err, "PRINTPIT_MDNS")
+}

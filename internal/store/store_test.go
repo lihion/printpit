@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -292,4 +293,61 @@ func TestDeleteAllJobsKeepsInFlightBlob(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rc.Close())
 	require.NoError(t, s.InsertJob(ctx, newJob("NEW", "p", time.Now())))
+}
+
+func TestMigration2NumbersExistingJobs(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "jobs"), 0o755))
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "printpit.db"))
+	require.NoError(t, err)
+	_, err = db.Exec(migrations[0])
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (1)`)
+	require.NoError(t, err)
+	for _, id := range []string{"A1", "B2"} {
+		_, err = db.Exec(`INSERT INTO jobs (id, printer, status, language, received_at, data) VALUES (?, 'p', 'completed', 'zpl', 1, '{"id":"`+id+`"}')`, id)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	s, err := Open(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := context.Background()
+	a, err := s.GetJob(ctx, "A1")
+	require.NoError(t, err)
+	b, err := s.GetJob(ctx, "B2")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, a.Number)
+	require.EqualValues(t, 2, b.Number)
+	max, err := s.MaxNumber(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, max)
+}
+
+func TestGetJobByNumber(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	max, err := s.MaxNumber(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, max)
+
+	j := newJob("J1", "p", time.Now())
+	j.Number = 7
+	require.NoError(t, s.InsertJob(ctx, j))
+	got, err := s.GetJobByNumber(ctx, 7)
+	require.NoError(t, err)
+	require.Equal(t, "J1", got.ID)
+	require.EqualValues(t, 7, got.Number)
+
+	list, _, err := s.ListJobs(ctx, job.Filter{})
+	require.NoError(t, err)
+	require.EqualValues(t, 7, list[0].Number)
+
+	_, err = s.GetJobByNumber(ctx, 8)
+	require.ErrorIs(t, err, ErrNotFound)
+
+	dup := newJob("J2", "p", time.Now())
+	dup.Number = 7
+	require.Error(t, s.InsertJob(ctx, dup))
 }

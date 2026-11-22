@@ -118,6 +118,9 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		}
 	}
 	jobs := job.NewService(st, printers, bus, cfg.MaxJobSize, time.Now)
+	if err := jobs.Init(ctx); err != nil {
+		return err
+	}
 
 	// Le gestionnaire RAW et la purge s'arrêtent avec runCtx.
 	runCtx, cancelRun := context.WithCancel(ctx)

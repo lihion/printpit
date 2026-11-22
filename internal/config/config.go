@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,16 @@ type Config struct {
 	MaxJobs        int           // PRINTPIT_MAX_JOBS
 	MaxAge         time.Duration // PRINTPIT_MAX_AGE (0 = désactivé)
 	MaxJobSize     int64         // PRINTPIT_MAX_JOB_SIZE, en octets
+
+	IPPAddr       string // PRINTPIT_IPP_ADDR (vide = IPP/IPPS désactivé)
+	LPDAddr       string // PRINTPIT_LPD_ADDR (vide = LPD désactivé)
+	SNMPAddr      string // PRINTPIT_SNMP_ADDR (vide = SNMP désactivé)
+	MDNS          bool   // PRINTPIT_MDNS
+	MDNSIface     string // PRINTPIT_MDNS_IFACE (vide = toutes les interfaces multicast)
+	Hostname      string // PRINTPIT_HOSTNAME, sans domaine et en minuscules (défaut : os.Hostname())
+	TLSCert       string // PRINTPIT_TLS_CERT (vide = certificat auto-signé)
+	TLSKey        string // PRINTPIT_TLS_KEY
+	SNMPCommunity string // PRINTPIT_SNMP_COMMUNITY
 }
 
 // Load construit la configuration à partir de getenv ; une valeur vide
@@ -53,7 +64,54 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.MaxJobSize = int64(size)
+
+	c.IPPAddr = addr(getenv, "PRINTPIT_IPP_ADDR", ":631")
+	c.LPDAddr = addr(getenv, "PRINTPIT_LPD_ADDR", ":515")
+	c.SNMPAddr = addr(getenv, "PRINTPIT_SNMP_ADDR", ":161")
+	if c.MDNS, err = boolean(getenv, "PRINTPIT_MDNS", true); err != nil {
+		return Config{}, err
+	}
+	c.MDNSIface = getenv("PRINTPIT_MDNS_IFACE")
+	c.TLSCert = getenv("PRINTPIT_TLS_CERT")
+	c.TLSKey = getenv("PRINTPIT_TLS_KEY")
+	c.SNMPCommunity = orDefault(getenv("PRINTPIT_SNMP_COMMUNITY"), "public")
+
+	host := getenv("PRINTPIT_HOSTNAME")
+	if host == "" {
+		if host, err = os.Hostname(); err != nil {
+			return Config{}, fmt.Errorf("nom d'hôte indéterminé (définir PRINTPIT_HOSTNAME) : %w", err)
+		}
+	}
+	host, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(host)), ".")
+	c.Hostname = host
 	return c, nil
+}
+
+// addr lit une adresse d'écoute : variable absente = défaut ; variable définie
+// mais vide = service désactivé (chaîne vide conservée). getenv ne distinguant
+// pas les deux cas, une valeur vide donne le défaut ; pour désactiver, utiliser "off" ou "-".
+func addr(getenv func(string) string, key, def string) string {
+	switch v := getenv(key); v {
+	case "":
+		return def
+	case "off", "-":
+		return ""
+	default:
+		return v
+	}
+}
+
+// boolean lit un booléen (strconv.ParseBool).
+func boolean(getenv func(string) string, key string, def bool) (bool, error) {
+	v := getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s invalide : %q (booléen attendu : true ou false)", key, v)
+	}
+	return b, nil
 }
 
 func orDefault(v, def string) string {
