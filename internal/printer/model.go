@@ -82,6 +82,9 @@ var validFaults = []FaultType{
 	FaultOffline, FaultSlow, FaultMediaEmpty, FaultDoorOpen, FaultPaused, FaultReject, FaultHTTP500,
 }
 
+// onceForbidden liste les pannes pour lesquelles « once » n'a pas de sens.
+var onceForbidden = []FaultType{FaultMediaEmpty, FaultDoorOpen, FaultPaused}
+
 // Fault décrit une panne simulée.
 type Fault struct {
 	Type      FaultType `json:"type"`
@@ -179,6 +182,9 @@ func (p Printer) Validate() error {
 		}
 	}
 	if p.Fault != nil {
+		if p.Fault.Once && slices.Contains(onceForbidden, p.Fault.Type) {
+			add("fault.once : non applicable au type %q (le travail retenu ne serait jamais libéré)", p.Fault.Type)
+		}
 		if !slices.Contains(validFaults, p.Fault.Type) {
 			add("fault.type invalide %q", p.Fault.Type)
 		}

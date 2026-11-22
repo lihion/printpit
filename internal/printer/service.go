@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -241,13 +242,13 @@ func (s *Service) ConsumeFault(slug string) *Fault {
 		return nil
 	}
 	f := *cur.Fault
-	if !f.Once {
+	if !f.Once || slices.Contains(onceForbidden, f.Type) {
 		return &f
 	}
 	cur.Fault = nil
 	if err := s.repo.SavePrinter(context.Background(), cur); err != nil {
-		// Persistance impossible : la panne reste active pour rester cohérent avec la base.
-		return nil
+		// Fail-closed : la panne est tout de même consommée (cache) et rendue à l'appelant.
+		slog.Default().Error("persistance de la consommation de panne impossible", "slug", slug, "err", err)
 	}
 	s.printers[slug] = cur
 	s.publish(events.PrinterUpdated, clone(cur))

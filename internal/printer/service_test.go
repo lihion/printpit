@@ -2,6 +2,7 @@ package printer_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -201,4 +202,54 @@ func TestClearFaultNotifies(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, p.Fault)
 	require.Equal(t, "a", got)
+}
+
+type failingRepo struct {
+	printer.Repository
+	fail atomic.Bool
+}
+
+func (r *failingRepo) SavePrinter(ctx context.Context, p printer.Printer) error {
+	if r.fail.Load() {
+		return errors.New("disque plein")
+	}
+	return r.Repository.SavePrinter(ctx, p)
+}
+
+func TestConsumeFaultFailClosedOnSaveError(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	repo := &failingRepo{Repository: st}
+	svc := printer.NewService(repo, events.NewBus())
+	_, err = svc.Create(ctx, mk("a", 9100))
+	require.NoError(t, err)
+	_, err = svc.SetFault(ctx, "a", printer.Fault{Type: printer.FaultReject, Once: true})
+	require.NoError(t, err)
+
+	repo.fail.Store(true)
+	f := svc.ConsumeFault("a")
+	require.NotNil(t, f)
+	require.Equal(t, printer.FaultReject, f.Type)
+	require.Nil(t, svc.ConsumeFault("a"))
+}
+
+func TestOnceRejectedForHoldingFaults(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newSvc(t)
+	for _, ft := range []printer.FaultType{printer.FaultMediaEmpty, printer.FaultDoorOpen, printer.FaultPaused} {
+		p := mk("x", 9100)
+		p.Fault = &printer.Fault{Type: ft, Once: true}
+		_, err := svc.Create(ctx, p)
+		require.ErrorContains(t, err, "fault.once")
+	}
+	_, err := svc.Create(ctx, mk("a", 9100))
+	require.NoError(t, err)
+	_, err = svc.SetFault(ctx, "a", printer.Fault{Type: printer.FaultPaused, Once: true})
+	require.ErrorContains(t, err, "fault.once")
+	_, err = svc.SetFault(ctx, "a", printer.Fault{Type: printer.FaultPaused})
+	require.NoError(t, err)
+	require.NotNil(t, svc.ConsumeFault("a"))
+	require.NotNil(t, svc.ConsumeFault("a"))
 }

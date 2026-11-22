@@ -66,4 +66,3 @@ func LoadYAML(path string) ([]Printer, error) {
 	}
 	return out, nil
 }
-
