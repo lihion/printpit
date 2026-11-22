@@ -1,0 +1,17 @@
+# Exemple de configuration Printpit : imprimantes déclarées par fichier.
+# Chaque entrée peut partir d'un modèle (`preset`) puis surcharger des champs
+# (mêmes noms que dans l'API JSON). `slug` est obligatoire.
+printers:
+  # Étiqueteuse Zebra 4x6 pouces (ZPL), port RAW 9100.
+  - slug: zebra-4x6
+    preset: zebra-zd421-203
+    raw:
+      enabled: true
+      port: 9100
+
+  # Imprimante de tickets 80 mm (ESC/POS), port RAW 9101.
+  - slug: ticket-80
+    preset: epson-tm-t88
+    raw:
+      enabled: true
+      port: 9101

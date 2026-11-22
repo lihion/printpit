@@ -1,0 +1,36 @@
+services:
+  printpit:
+    image: printpit:latest
+    build:
+      context: .
+      target: latest
+    # Réseau de l'hôte : nécessaire à la découverte mDNS (plus tard) et permet
+    # aux autres stacks Docker d'atteindre les imprimantes via l'IP de l'hôte.
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - printpit-data:/data
+      - ./printpit.example.yaml:/config/printpit.yaml:ro
+    environment:
+      PRINTPIT_CONFIG: /config/printpit.yaml
+      # Valeurs par défaut des autres variables (décommenter pour modifier) :
+      # PRINTPIT_DATA: /data
+      # PRINTPIT_UI_ADDR: ":8631"
+      # PRINTPIT_UI_AUTH: ""                  # « utilisateur:motdepasse » ; vide = pas d'authentification
+      # PRINTPIT_RAW_IDLE_TIMEOUT: 3s
+      # PRINTPIT_MAX_JOBS: 1000
+      # PRINTPIT_MAX_AGE: 0                   # 0 = pas d'expiration (ex. 72h)
+      # PRINTPIT_MAX_JOB_SIZE: 268435456      # octets (256 Mio)
+    # Si l'attribut de capacité (setcap) du binaire est perdu par votre moteur
+    # d'images et que vous voulez un port < 1024 (ex. PRINTPIT_UI_ADDR=":631"),
+    # décommenter pour exécuter en root :
+    # user: "0:0"
+
+    # Variante bridge (sans découverte) : retirer `network_mode: host` ci-dessus
+    # et décommenter :
+    # ports:
+    #   - "8631:8631"
+    #   - "9100:9100"
+
+volumes:
+  printpit-data:
