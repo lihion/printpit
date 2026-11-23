@@ -41,6 +41,7 @@ type Job struct {
 // Limit à 0 = pas de limite.
 type Filter struct {
 	Printer, Language string
+	Protocol          string // "raw", "ipp", "ipps" ou "lpd"
 	Status            Status
 	Since, Until      time.Time
 	Limit, Offset     int

@@ -107,6 +107,7 @@
   <dl class="meta">
     <dt>Reçu le</dt><dd>{new Date(job.receivedAt).toLocaleString('fr-FR')}</dd>
     {#if job.completedAt}<dt>Terminé le</dt><dd>{new Date(job.completedAt).toLocaleString('fr-FR')}</dd>{/if}
+    {#if job.number > 0}<dt>N°</dt><dd>{job.number}</dd>{/if}
     <dt>Imprimante</dt><dd>{job.printer}</dd>
     <dt>Client</dt><dd>{job.client}</dd>
     <dt>Protocole</dt><dd>{job.protocol}</dd>

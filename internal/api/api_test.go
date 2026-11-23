@@ -209,6 +209,76 @@ func TestJobsListAndRaw(t *testing.T) {
 	assert.JSONEq(t, `{"total":0,"jobs":[]}`, string(b))
 }
 
+func TestPrinterProtocolTogglesRoundTrip(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.createZebra(t, "z1", 9150)
+	_, b := e.do(t, "GET", "/api/v1/printers/z1", "")
+	var p map[string]any
+	require.NoError(t, json.Unmarshal(b, &p))
+	p["ipp"] = map[string]any{"enabled": true}
+	p["lpd"] = map[string]any{"enabled": true}
+	p["mdns"] = false
+	body, _ := json.Marshal(p)
+	resp, b := e.do(t, "PUT", "/api/v1/printers/z1", string(body))
+	require.Equal(t, 200, resp.StatusCode, string(b))
+
+	_, b = e.do(t, "GET", "/api/v1/printers/z1", "")
+	var got struct {
+		IPP  struct{ Enabled bool } `json:"ipp"`
+		LPD  struct{ Enabled bool } `json:"lpd"`
+		MDNS bool                   `json:"mdns"`
+	}
+	require.NoError(t, json.Unmarshal(b, &got))
+	assert.True(t, got.IPP.Enabled)
+	assert.True(t, got.LPD.Enabled)
+	assert.False(t, got.MDNS)
+}
+
+func TestJobsFilterProtocol(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.createZebra(t, "z1", 9150)
+	e.ingest(t, "z1", "^XA^XZ")
+	j, err := e.deps.Jobs.Ingest(context.Background(), job.IngestRequest{
+		PrinterSlug: "z1", Protocol: "lpd", ClientAddr: "127.0.0.1:2", Body: strings.NewReader("^XA^XZ"),
+	})
+	require.NoError(t, err)
+
+	list := func(query string) (int, []job.Job) {
+		resp, b := e.do(t, "GET", "/api/v1/jobs"+query, "")
+		require.Equal(t, 200, resp.StatusCode, string(b))
+		var out struct {
+			Total int       `json:"total"`
+			Jobs  []job.Job `json:"jobs"`
+		}
+		require.NoError(t, json.Unmarshal(b, &out))
+		return out.Total, out.Jobs
+	}
+	total, jobs := list("?protocol=lpd")
+	assert.Equal(t, 1, total)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, j.ID, jobs[0].ID)
+	total, _ = list("?protocol=raw")
+	assert.Equal(t, 1, total)
+	total, _ = list("?protocol=ipp")
+	assert.Equal(t, 0, total)
+	total, _ = list("?protocol=")
+	assert.Equal(t, 2, total)
+	total, _ = list("")
+	assert.Equal(t, 2, total)
+}
+
+func TestJobsFilterProtocolInvalid(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	for _, v := range []string{"IPP", "Raw", "http", "ipp%20", "lpr"} {
+		resp, b := e.do(t, "GET", "/api/v1/jobs?protocol="+v, "")
+		assert.Equal(t, 400, resp.StatusCode, v)
+		var body map[string]string
+		require.NoError(t, json.Unmarshal(b, &body), v)
+		assert.Equal(t, "bad_request", body["error"])
+		assert.Contains(t, body["message"], "protocol")
+	}
+}
+
 func TestRenderUnavailable(t *testing.T) {
 	e := newEnv(t, "", "", nil)
 	resp, b := e.do(t, "GET", "/api/v1/jobs/x/render/1", "")

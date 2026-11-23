@@ -60,3 +60,10 @@ form.printer { display: grid; grid-template-columns: repeat(auto-fill, minmax(26
 form.printer .full { grid-column: 1 / -1; }
 fieldset { border: 1px solid var(--border); border-radius: 8px; }
 .media-row { display: flex; gap: .5rem; align-items: flex-end; margin-bottom: .4rem; flex-wrap: wrap; }
+ul.services { list-style: none; display: flex; gap: .4rem; margin: 0 0 0 auto; padding: 0; flex-wrap: wrap; }
+ul.services li { position: relative; }
+button.svc { cursor: default; border: 0; padding: .05rem .6rem; font-size: .8rem; font-weight: 600; }
+.tip { position: absolute; right: 0; top: 100%; z-index: 10; margin-top: .3rem; max-width: 320px; width: max-content; padding: .35rem .6rem; border-radius: 6px; background: var(--surface); color: var(--err); border: 1px solid var(--err); font-size: .85rem; opacity: 0; pointer-events: none; }
+ul.services li:hover .tip, ul.services li:focus-within .tip { opacity: 1; }
+.uri.off { color: var(--muted); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

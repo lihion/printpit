@@ -4,6 +4,8 @@
   import Jobs from './routes/Jobs.svelte';
   import JobDetail from './routes/JobDetail.svelte';
   import Printers from './routes/Printers.svelte';
+  import ServiceStatus from './lib/ServiceStatus.svelte';
+  import { pollServices } from './lib/services.svelte.js';
 
   let hash = $state(location.hash || '#/');
   let lost = $state(false);
@@ -13,7 +15,9 @@
     window.addEventListener('hashchange', onHash);
     const off = onConnection((v) => (lost = v));
     startEvents();
+    const stopPolling = pollServices();
     return () => {
+      stopPolling();
       window.removeEventListener('hashchange', onHash);
       off();
     };
@@ -33,6 +37,7 @@
     <a href="#/" aria-current={route.name !== 'printers' ? 'page' : undefined}>Travaux</a>
     <a href="#/printers" aria-current={route.name === 'printers' ? 'page' : undefined}>Imprimantes</a>
   </nav>
+  <ServiceStatus />
 </header>
 {#if lost}
   <div class="banner" role="alert">Connexion perdue — reconnexion en cours…</div>

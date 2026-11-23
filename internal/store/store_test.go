@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"context"
 	"database/sql"
 	"errors"
@@ -148,6 +149,32 @@ func TestListJobsFilterAndOrder(t *testing.T) {
 	got, _, err = s.ListJobs(ctx, job.Filter{Status: job.StatusRejected})
 	require.NoError(t, err)
 	require.Empty(t, got)
+}
+
+func TestJobsFilterProtocol(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	base := time.Now().UTC().Add(-time.Hour)
+	for i, proto := range []string{"raw", "ipp", "ipps", "lpd", "ipp"} {
+		j := newJob(fmt.Sprintf("J%d", i), "p", base.Add(time.Duration(i)*time.Minute))
+		j.Protocol = proto
+		require.NoError(t, s.InsertJob(ctx, j))
+	}
+
+	got, total, err := s.ListJobs(ctx, job.Filter{Protocol: "ipp"})
+	require.NoError(t, err)
+	require.Equal(t, 2, total)
+	require.Equal(t, []string{"J4", "J1"}, ids(got))
+
+	got, total, err = s.ListJobs(ctx, job.Filter{Protocol: "lpd"})
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Equal(t, []string{"J3"}, ids(got))
+
+	got, total, err = s.ListJobs(ctx, job.Filter{})
+	require.NoError(t, err)
+	require.Equal(t, 5, total)
+	require.Len(t, got, 5)
 }
 
 func ids(js []job.Job) []string {

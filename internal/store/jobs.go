@@ -216,6 +216,11 @@ func (s *Store) ListJobs(ctx context.Context, f job.Filter) ([]job.Job, int, err
 		conds = append(conds, "language = ?")
 		args = append(args, f.Language)
 	}
+	if f.Protocol != "" {
+		// Le protocole n'a pas de colonne dédiée : il vit dans le JSON du travail.
+		conds = append(conds, "json_extract(data, '$.protocol') = ?")
+		args = append(args, f.Protocol)
+	}
 	if f.Status != "" {
 		conds = append(conds, "status = ?")
 		args = append(args, string(f.Status))
