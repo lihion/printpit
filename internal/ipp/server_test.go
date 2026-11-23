@@ -32,6 +32,7 @@ type testEnv struct {
 	jobs     *job.Service
 	bus      *events.Bus
 	srv      *Server
+	dataDir  string
 }
 
 const pdfBody = "%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
@@ -54,10 +55,11 @@ func newEnv(t *testing.T) *testEnv {
 	require.NoError(t, err)
 	jobs := job.NewService(st, printers, bus, 64<<20, time.Now)
 
-	srv := NewServer(printers, jobs, t.TempDir(), "printpit.local", 8631, slog.New(slog.DiscardHandler))
+	dataDir := t.TempDir()
+	srv := NewServer(printers, jobs, dataDir, "printpit.local", 8631, slog.New(slog.DiscardHandler))
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &testEnv{url: ts.URL, printers: printers, jobs: jobs, bus: bus, srv: srv}
+	return &testEnv{url: ts.URL, printers: printers, jobs: jobs, bus: bus, srv: srv, dataDir: dataDir}
 }
 
 func (e *testEnv) printerURL(slug string) string { return e.url + "/ipp/print/" + slug }
@@ -571,14 +573,13 @@ func TestPrintJobTruncatedBody(t *testing.T) {
 	require.NoError(t, conn.(*net.TCPConn).CloseWrite())
 
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
-	if err == nil {
-		data, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		var out goipp.Message
-		if out.DecodeBytes(data) == nil {
-			assert.Equal(t, goipp.Code(goipp.StatusErrorBadRequest), out.Code)
-		}
-	}
+	require.NoError(t, err)
+	data, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, err)
+	var out goipp.Message
+	require.NoError(t, out.DecodeBytes(data))
+	assert.Equal(t, goipp.Code(goipp.StatusErrorBadRequest), out.Code)
 
 	var j job.Job
 	require.Eventually(t, func() bool {

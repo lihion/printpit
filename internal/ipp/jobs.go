@@ -18,6 +18,7 @@ import (
 
 // États de travail IPP (job-state).
 const (
+	jobStatePending     = 3
 	jobStatePendingHeld = 4
 	jobStateCanceled    = 7
 	jobStateAborted     = 8
@@ -99,15 +100,8 @@ func (s *Server) printJob(c *call) *goipp.Message {
 		return c.newResponse(goipp.StatusErrorInternal, "")
 	}
 
-	// L'erreur de lecture du corps HTTP est mémorisée pour savoir quelle couche
-	// a échoué : corps HTTP (coupure, troncature) ou décompression gzip.
-	httpBody := &errRecorder{r: c.body}
-	var doc io.Reader = httpBody
-	if comp == "gzip" {
-		gz := &lazyGzip{src: httpBody}
-		defer gz.Close()
-		doc = gz
-	}
+	ds := newDocStream(c.body, comp)
+	defer ds.Close()
 
 	declared := firstValue(c.req.Operation, "document-format")
 	// Contexte détaché : les octets reçus sont conservés même si le client part.
@@ -117,9 +111,46 @@ func (s *Server) printJob(c *call) *goipp.Message {
 		ClientAddr:     c.client,
 		DeclaredFormat: declared,
 		Attributes:     requestAttributes(c.req),
-		Body:           doc,
+		Body:           ds.r,
 		Fault:          f,
 	})
+	if resp := s.ingestOutcome(c, j, err, ds, f); resp != nil {
+		return resp
+	}
+	resp := c.newResponse(goipp.StatusOk, "")
+	resp.Job = filterJobAttrs(s.jobAttributes(c, j), []string{"job-id", "job-uri", "job-state", "job-state-reasons"})
+	return resp
+}
+
+// docStream enveloppe le corps HTTP d'un document, avec décompression gzip
+// éventuelle. L'erreur de lecture du corps HTTP est mémorisée pour savoir
+// quelle couche a échoué : corps HTTP (coupure, troncature) ou gzip.
+type docStream struct {
+	http *errRecorder
+	r    io.Reader
+	gz   *lazyGzip
+}
+
+func newDocStream(body io.Reader, compression string) *docStream {
+	ds := &docStream{http: &errRecorder{r: body}}
+	ds.r = ds.http
+	if compression == "gzip" {
+		ds.gz = &lazyGzip{src: ds.http}
+		ds.r = ds.gz
+	}
+	return ds
+}
+
+func (d *docStream) Close() {
+	if d.gz != nil {
+		_ = d.gz.Close()
+	}
+}
+
+// ingestOutcome traduit le résultat de Ingest en réponse d'erreur ; renvoie nil
+// quand le travail est accepté (l'appelant construit alors la réponse de succès).
+// ds peut être nil (aucun flux de document dans la requête).
+func (s *Server) ingestOutcome(c *call, j job.Job, err error, ds *docStream, f *printer.Fault) *goipp.Message {
 	if errors.Is(err, job.ErrIncomplete) && j.ID != "" {
 		s.logger.Warn("travail IPP incomplet, enregistré rejeté",
 			"slug", c.p.Slug,
@@ -127,7 +158,7 @@ func (s *Server) printJob(c *call) *goipp.Message {
 			"taille", j.Size,
 			"client", c.client,
 			"err", err)
-		if httpBody.err == nil {
+		if ds != nil && ds.http.err == nil {
 			// Le corps HTTP est complet : c'est la décompression qui a échoué.
 			return c.newResponse(goipp.StatusErrorCompressionError, j.Reason)
 		}
@@ -152,9 +183,7 @@ func (s *Server) printJob(c *call) *goipp.Message {
 		}
 		return c.newResponse(s.rejectStatus(f), j.Reason)
 	}
-	resp := c.newResponse(goipp.StatusOk, "")
-	resp.Job = filterJobAttrs(s.jobAttributes(c, j), []string{"job-id", "job-uri", "job-state", "job-state-reasons"})
-	return resp
+	return nil
 }
 
 // errRecorder mémorise la première erreur de lecture (hors io.EOF).
@@ -182,6 +211,10 @@ func (l *lazyGzip) Read(p []byte) (int, error) {
 	if l.zr == nil {
 		zr, err := gzip.NewReader(l.src)
 		if err != nil {
+			if err == io.EOF {
+				// Corps vide : un flux gzip sans en-tête est tronqué, pas terminé.
+				err = io.ErrUnexpectedEOF
+			}
 			return 0, err
 		}
 		l.zr = zr
@@ -212,6 +245,8 @@ func (s *Server) rejectStatus(f *printer.Fault) goipp.Status {
 // Un travail rejeté (visible dans Get-Jobs) est rapporté « aborted ».
 func jobState(st job.Status) (int, string) {
 	switch st {
+	case statusCreated:
+		return jobStatePending, "none"
 	case job.StatusHeld:
 		return jobStatePendingHeld, "job-hold-until-specified"
 	case job.StatusCanceled:
@@ -241,9 +276,9 @@ func (s *Server) jobAttributes(c *call, j job.Job) goipp.Attributes {
 		return goipp.MakeAttribute(n, goipp.TagInteger, goipp.Integer(s.upTime(*t)))
 	}
 	created := j.ReceivedAt
-	// Le traitement est immédiat, sauf pour un travail retenu (jamais traité).
+	// Le traitement est immédiat, sauf pour un travail retenu ou créé (jamais traité).
 	var processing *time.Time
-	if j.Status != job.StatusHeld {
+	if j.Status != job.StatusHeld && j.Status != statusCreated {
 		processing = &created
 	}
 	return goipp.Attributes{
@@ -280,8 +315,8 @@ func filterJobAttrs(attrs goipp.Attributes, requested []string) goipp.Attributes
 	return out
 }
 
-// lookupJob retrouve le travail visé par job-id (ou job-uri) sur l'imprimante de la requête.
-func (s *Server) lookupJob(c *call) (job.Job, *goipp.Message) {
+// jobNumber extrait le numéro de travail visé par job-id (ou job-uri).
+func jobNumber(c *call) (int64, *goipp.Message) {
 	var n int64
 	if v := firstValue(c.req.Operation, "job-id"); v != "" {
 		n, _ = strconv.ParseInt(v, 10, 64)
@@ -290,11 +325,24 @@ func (s *Server) lookupJob(c *call) (job.Job, *goipp.Message) {
 			n, _ = strconv.ParseInt(u[i+1:], 10, 64)
 		}
 	} else {
-		return job.Job{}, c.newResponse(goipp.StatusErrorBadRequest, "job-id ou job-uri requis")
+		return 0, c.newResponse(goipp.StatusErrorBadRequest, "job-id ou job-uri requis")
 	}
 	if n <= 0 {
-		return job.Job{}, c.newResponse(goipp.StatusErrorNotFound, "travail inconnu")
+		return 0, c.newResponse(goipp.StatusErrorNotFound, "travail inconnu")
 	}
+	return n, nil
+}
+
+// lookupJob retrouve le travail visé par job-id (ou job-uri) sur l'imprimante de la requête.
+func (s *Server) lookupJob(c *call) (job.Job, *goipp.Message) {
+	n, errResp := jobNumber(c)
+	if errResp != nil {
+		return job.Job{}, errResp
+	}
+	return s.lookupJobNumber(c, n)
+}
+
+func (s *Server) lookupJobNumber(c *call, n int64) (job.Job, *goipp.Message) {
 	j, err := s.jobs.GetByNumber(c.r.Context(), n)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && j.PrinterSlug != c.p.Slug) {
 		return job.Job{}, c.newResponse(goipp.StatusErrorNotFound, "travail inconnu")
@@ -307,9 +355,15 @@ func (s *Server) lookupJob(c *call) (job.Job, *goipp.Message) {
 }
 
 func (s *Server) getJobAttributes(c *call) *goipp.Message {
-	j, errResp := s.lookupJob(c)
+	n, errResp := jobNumber(c)
 	if errResp != nil {
 		return errResp
+	}
+	j, ok := s.pendingAsJob(c.p.Slug, n)
+	if !ok {
+		if j, errResp = s.lookupJobNumber(c, n); errResp != nil {
+			return errResp
+		}
 	}
 	requested := values(c.req.Operation, "requested-attributes")
 	if len(requested) == 0 {
@@ -343,11 +397,15 @@ func (s *Server) getJobs(c *call) *goipp.Message {
 		s.logger.Error("liste des travaux impossible", "slug", c.p.Slug, "err", err)
 		return c.newResponse(goipp.StatusErrorInternal, "erreur interne")
 	}
+	if which == "not-completed" {
+		// Les travaux créés et non encore reçus complets sont en attente.
+		list = append(list, s.pendingJobs(c.p.Slug)...)
+	}
 	resp := c.newResponse(goipp.StatusOk, "")
 	groups := goipp.Groups{{Tag: goipp.TagOperationGroup, Attrs: resp.Operation}}
 	count := 0
 	for _, j := range list {
-		if (j.Status == job.StatusHeld) != (which == "not-completed") {
+		if (j.Status == job.StatusHeld || j.Status == statusCreated) != (which == "not-completed") {
 			continue
 		}
 		if limit > 0 && count >= limit {
@@ -360,7 +418,15 @@ func (s *Server) getJobs(c *call) *goipp.Message {
 }
 
 func (s *Server) cancelJob(c *call) *goipp.Message {
-	j, errResp := s.lookupJob(c)
+	n, errResp := jobNumber(c)
+	if errResp != nil {
+		return errResp
+	}
+	if s.cancelPending(c.p.Slug, n) {
+		s.logger.Info("travail IPP créé annulé", "slug", c.p.Slug, "numéro", n, "client", c.client)
+		return c.newResponse(goipp.StatusOk, "")
+	}
+	j, errResp := s.lookupJobNumber(c, n)
 	if errResp != nil {
 		return errResp
 	}

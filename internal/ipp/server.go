@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OpenPrinting/goipp"
@@ -25,6 +26,7 @@ type JobService interface {
 	GetByNumber(ctx context.Context, n int64) (job.Job, error)
 	List(ctx context.Context, f job.Filter) ([]job.Job, int, error)
 	Cancel(ctx context.Context, id string) error
+	ReserveNumber(ctx context.Context) (int64, error)
 }
 
 // Server répond aux requêtes IPP adressées aux imprimantes virtuelles.
@@ -36,6 +38,10 @@ type Server struct {
 	adminPort int
 	logger    *slog.Logger
 	start     time.Time
+
+	pmu        sync.Mutex // protège pending (et pendingJob.last)
+	pending    map[int64]*pendingJob
+	pendingTTL time.Duration
 }
 
 // NewServer crée le serveur IPP. hostname sert d'hôte des URI quand la requête
@@ -45,13 +51,15 @@ func NewServer(printers *printer.Service, jobs JobService, dataDir string, hostn
 		logger = slog.Default()
 	}
 	return &Server{
-		printers:  printers,
-		jobs:      jobs,
-		dataDir:   dataDir,
-		hostname:  hostname,
-		adminPort: adminPort,
-		logger:    logger,
-		start:     time.Now(),
+		printers:   printers,
+		jobs:       jobs,
+		dataDir:    dataDir,
+		hostname:   hostname,
+		adminPort:  adminPort,
+		logger:     logger,
+		start:      time.Now(),
+		pending:    map[int64]*pendingJob{},
+		pendingTTL: defaultPendingTTL,
 	}
 }
 
@@ -220,9 +228,10 @@ func firstValue(attrs goipp.Attributes, name string) string {
 	return ""
 }
 
-// isSubmission indique les opérations qui consomment la panne (envoi de document).
+// isSubmission indique les opérations qui consomment la panne (envoi de
+// document ; Create-Job n'en fait pas partie, la panne est consommée à l'envoi).
 func isSubmission(op goipp.Op) bool {
-	return op == goipp.OpPrintJob
+	return op == goipp.OpPrintJob || op == goipp.OpSendDocument || op == goipp.OpCloseJob
 }
 
 func (s *Server) dispatch(c *call) *goipp.Message {
@@ -239,6 +248,7 @@ func (s *Server) dispatch(c *call) *goipp.Message {
 		return c.newResponse(goipp.StatusErrorNotFound, "imprimante inconnue")
 	}
 	c.p = p
+	s.sweepPending()
 
 	code := goipp.Op(req.Code)
 	// Hors envoi de document, seules les pannes permanentes (non « once ») de
@@ -253,6 +263,14 @@ func (s *Server) dispatch(c *call) *goipp.Message {
 	switch code {
 	case goipp.OpPrintJob:
 		return s.printJob(c)
+	case goipp.OpCreateJob:
+		return s.createJob(c)
+	case goipp.OpSendDocument:
+		return s.sendDocument(c)
+	case goipp.OpCloseJob:
+		return s.closeJob(c)
+	case goipp.OpCancelMyJobs:
+		return s.cancelMyJobs(c)
 	case goipp.OpValidateJob:
 		return s.validateJob(c)
 	case goipp.OpGetPrinterAttributes:
