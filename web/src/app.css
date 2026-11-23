@@ -44,7 +44,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); 
 .pill.completed, .pill.ok { background: var(--ok-bg); color: var(--ok); }
 .pill.held, .pill.warn { background: var(--warn-bg); color: var(--warn); }
 .pill.rejected, .pill.err { background: var(--err-bg); color: var(--err); }
-.pill.neutral { background: var(--border); color: var(--text); }
+.pill.neutral, .pill.canceled { background: var(--border); color: var(--text); }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 1rem; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; display: flex; flex-direction: column; gap: .5rem; }
 .card h2 { margin: 0; display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
