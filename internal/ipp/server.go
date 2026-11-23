@@ -227,6 +227,16 @@ func (c *call) newResponse(status goipp.Status, msg string) *goipp.Message {
 	return m
 }
 
+// hasAttr indique si l'attribut est présent.
+func hasAttr(attrs goipp.Attributes, name string) bool {
+	for _, a := range attrs {
+		if a.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // firstValue renvoie la première valeur (forme texte) d'un attribut, ou "".
 func firstValue(attrs goipp.Attributes, name string) string {
 	for _, a := range attrs {
@@ -251,6 +261,15 @@ func (s *Server) dispatch(c *call) *goipp.Message {
 	op := req.Operation
 	if len(op) < 2 || op[0].Name != "attributes-charset" || op[1].Name != "attributes-natural-language" {
 		return c.newResponse(goipp.StatusErrorBadRequest, "attributes-charset et attributes-natural-language doivent ouvrir la requête")
+	}
+	// RFC 8011 § 4.1.1 : request-id doit être compris entre 1 et 2^31-1.
+	if req.RequestID == 0 || req.RequestID > 1<<31-1 {
+		return c.newResponse(goipp.StatusErrorBadRequest, "request-id invalide")
+	}
+	// RFC 8011 § 4.2 et 4.3 : la cible est désignée par printer-uri (ou job-uri
+	// pour les opérations de travail).
+	if !hasAttr(op, "printer-uri") && !hasAttr(op, "job-uri") {
+		return c.newResponse(goipp.StatusErrorBadRequest, "attribut printer-uri manquant")
 	}
 	p, ok := s.printers.Get(c.r.PathValue("slug"))
 	if !ok || !p.IPP.Enabled {
