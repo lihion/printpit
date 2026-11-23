@@ -99,6 +99,29 @@ Comportement de chaque panne sur le port RAW :
 Les requêtes d'état en tête de connexion (`~HS`, `DLE EOT`, `GS a`) reçoivent une réponse mais ne
 sont pas conservées dans les données brutes du travail.
 
+En IPP / IPPS, la panne s'applique aux soumissions (Print-Job, et Send-Document / Close-Job d'un
+travail créé) ; les interrogations (Get-Printer-Attributes, Get-Jobs, Get-Job-Attributes, Validate-Job)
+ne la consomment jamais :
+
+| Panne | Effet en IPP |
+| --- | --- |
+| `offline` | `printer-state` arrêté (`offline-report`), `printer-is-accepting-jobs` faux ; une soumission voit sa connexion fermée (RST) après lecture de la requête, sans réponse. Avec `once`, la panne n'est consommée qu'au premier vrai travail |
+| `slow` | Retard (`delayMs`) avant de traiter la soumission |
+| `media-empty`, `door-open`, `paused` | Travail reçu et retenu (`held`, `job-state` `pending-held`) ; `printer-state-reasons` reflète la panne (`media-empty-error`, `door-open-error`, `paused`) |
+| `reject` | Travail enregistré `rejected` ; la réponse porte le statut `ippStatus` de la panne (`server-error-busy` par défaut) |
+| `http-500` | Réponse HTTP 500 sans corps IPP |
+
+En LPD, la panne est consommée à la réception d'un travail (commande `02`), sauf `offline` « once »,
+consommée par la première connexion quelle que soit sa commande :
+
+| Panne | Effet en LPD |
+| --- | --- |
+| `offline` | Connexion coupée par un RST dès la première commande ; l'état de file l'annonce `offline` |
+| `slow` | Acquittement (ACK) de la commande de réception retardé de `delayMs` |
+| `media-empty`, `door-open`, `paused` | Travail reçu, acquitté et retenu (`held`) ; listé dans l'état de file |
+| `reject` | Travail enregistré `rejected` ; le fichier reçoit un refus (NAK) |
+| `http-500` | Sans objet en LPD : ignorée, ni effet ni consommation |
+
 **Limite** : un travail correspond à une connexion. Un client qui garde le socket ouvert et sonde
 plus souvent que `PRINTPIT_RAW_IDLE_TIMEOUT` voit son étiquette enregistrée seulement à la
 fermeture de la connexion.
@@ -179,7 +202,7 @@ Printpit.
 | 631 | IPP et IPPS (TLS), toutes imprimantes : `ipp://<hôte>:631/ipp/print/<slug>` |
 | 515 | LPD : file d'attente = slug (`lpr -H <hôte> -P <slug>`) |
 | 161/UDP | SNMP v1/v2c en lecture seule |
-| 5353/UDP | mDNS (multicast 224.0.0.251 et ff02::fb) |
+| 5353/UDP | mDNS (multicast IPv4 224.0.0.251 ; les adresses IPv6 de l'hôte sont annoncées en AAAA) |
 
 ### Ports inférieurs à 1024
 
@@ -228,6 +251,20 @@ sur `/icons/printer-128.png`, accessible sans authentification.
 Les attributs de travail reçus (`copies`, `media`, `media-col`, `sides`, `finishings`, `page-ranges`,
 `print-content-optimize`, `print-rendering-intent`, `overrides`…) sont conservés tels quels dans le
 détail du travail, sans contrôle de leurs valeurs : Printpit montre ce que le client a demandé.
+
+**Documents compressés** : un document envoyé avec `compression=gzip` est conservé décompressé. Si
+le flux gzip est invalide, seuls les octets décompressés avant l'erreur sont conservés ; le travail
+est enregistré `rejected` (« Flux interrompu après N octets ») et le client reçoit
+`client-error-compression-error`.
+
+**Travaux créés (Create-Job)** : sans Send-Document `last-document=true` ni Close-Job pendant
+`multiple-operation-time-out` (600 s), le travail est abandonné (`abort-job`) : il est enregistré
+`rejected` (« Travail abandonné : dernier document jamais reçu après N octets ») avec les documents
+déjà reçus, même s'il n'en a reçu aucun.
+
+**Numéros de travail** : `job-id` (et le numéro affiché dans l'IHM) reprend au plus grand numéro
+présent en base au démarrage. Après effacement des travaux (ou purge par rétention) puis
+redémarrage, les numéros recommencent donc et peuvent réutiliser ceux de travaux supprimés.
 
 **Consommables** : `printer-supply` annonce un toner noir (plus cyan, magenta et jaune pour une
 imprimante couleur) à un niveau **fixe de 80 %**, que les pannes ne modifient pas. L'état réel
