@@ -381,16 +381,47 @@ func TestLPDBadTrailer(t *testing.T) {
 	assert.Contains(t, e.logs.String(), "terminateur non nul")
 }
 
-func TestLPDControlResetBetweenFiles(t *testing.T) {
+func TestLPDMultipleDataFiles(t *testing.T) {
 	e := newEnv(t, 64<<20)
 	c := e.dial(t)
 	c.receiveJob("bureau")
-	c.file(0x02, "cfA1", []byte(control))
-	assert.Equal(t, byte(0), c.file(0x03, "dfA1", []byte("un")))
-	waitJobs(t, e, 1)
-	// Second fichier de données sans nouveau contrôle : pas d'attributs hérités, pas d'ingestion.
-	assert.Equal(t, byte(0), c.file(0x03, "dfB1", []byte("deux")))
-	time.Sleep(100 * time.Millisecond)
-	js, _, _ := e.jobs.List(context.Background(), job.Filter{})
-	assert.Len(t, js, 1)
+	ctl := "Hclient.example\nPalice\nJrapport\nfdfA001client\nNa.txt\nfdfB001client\nNb.txt\n"
+	assert.Equal(t, byte(0), c.file(0x02, "cfA001client", []byte(ctl)))
+	assert.Equal(t, byte(0), c.file(0x03, "dfA001client", []byte("premier")))
+	assert.Equal(t, byte(0), c.file(0x03, "dfB001client", []byte("second")))
+
+	js := waitJobs(t, e, 2)
+	got := map[string]string{}
+	for _, j := range js {
+		assert.Equal(t, "rapport", j.Attributes["job-name"])
+		assert.Equal(t, "alice", j.Attributes["requesting-user-name"])
+		rc, err := e.jobs.OpenRaw(j.ID)
+		require.NoError(t, err)
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		got[j.Attributes["document-name"]] = string(b)
+	}
+	assert.Equal(t, map[string]string{"a.txt": "premier", "b.txt": "second"}, got)
+}
+
+func TestLPDDataWithoutControl(t *testing.T) {
+	e := newEnv(t, 64<<20)
+	c := e.dial(t)
+	c.receiveJob("bureau")
+	assert.Equal(t, byte(0), c.file(0x03, "dfA001client", []byte("sans contrôle")))
+	_ = c.c.Close()
+
+	js := waitJobs(t, e, 1)
+	assert.Equal(t, "lpd", js[0].Protocol)
+	assert.Equal(t, "dfA001client", js[0].Attributes["document-name"])
+	rc, err := e.jobs.OpenRaw(js[0].ID)
+	require.NoError(t, err)
+	defer rc.Close()
+	b, _ := io.ReadAll(rc)
+	assert.Equal(t, "sans contrôle", string(b))
+	assert.Contains(t, e.logs.String(), "sans fichier de contrôle")
+	require.Eventually(t, func() bool {
+		entries, _ := os.ReadDir(filepath.Join(e.dataDir, "tmp"))
+		return len(entries) == 0
+	}, 5*time.Second, 20*time.Millisecond)
 }

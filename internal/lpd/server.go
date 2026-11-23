@@ -180,10 +180,15 @@ type session struct {
 	pending []*dataFile  // fichiers de données reçus, en attente du contrôle
 }
 
-type controlFile struct{ attrs map[string]string }
+// controlFile : attributs communs du travail et noms de document par fichier de données.
+type controlFile struct {
+	attrs map[string]string
+	names map[string]string // nom du fichier de données (dfA…) -> ligne N associée
+}
 
 type dataFile struct {
 	path   string
+	name   string // nom annoncé par le client (dfA…)
 	number int64
 	size   int64
 }
@@ -269,7 +274,7 @@ func (c *session) reply(b byte) bool {
 
 // receiveJob traite la sous-négociation d'un travail (commande 0x02).
 func (c *session) receiveJob(ctx context.Context) {
-	defer c.cleanup()
+	defer c.cleanup(ctx)
 
 	// Panne consommée à l'ouverture du travail ; http-500 est sans objet en LPD.
 	if cur, ok := c.s.printers.Get(c.p.Slug); ok && cur.Fault != nil && cur.Fault.Type != printer.FaultHTTP500 {
@@ -310,6 +315,10 @@ func (c *session) receiveJob(ctx context.Context) {
 			c.reply(nak)
 			return
 		}
+		name := ""
+		if len(parts) > 1 {
+			name = parts[1]
+		}
 		size, err := strconv.ParseInt(parts[0], 10, 64)
 		if err != nil || size < 0 {
 			c.reply(nak)
@@ -333,7 +342,7 @@ func (c *session) receiveJob(ctx context.Context) {
 		if sub == 0x02 {
 			ok = c.receiveControl(ctx, size)
 		} else {
-			ok = c.receiveData(ctx, size)
+			ok = c.receiveData(ctx, size, name)
 		}
 		if !ok {
 			return
@@ -388,7 +397,7 @@ func (c *session) receiveControl(ctx context.Context, size int64) bool {
 
 // receiveData reçoit un fichier de données dans <DATA>/tmp/lpd-<numéro>, puis
 // l'ingère si le fichier de contrôle est déjà arrivé.
-func (c *session) receiveData(ctx context.Context, size int64) bool {
+func (c *session) receiveData(ctx context.Context, size int64, name string) bool {
 	number, err := c.s.jobs.ReserveNumber(ctx)
 	if err != nil {
 		c.s.logger.Error("réservation du numéro de travail impossible", "slug", c.p.Slug, "err", err)
@@ -442,13 +451,10 @@ func (c *session) receiveData(ctx context.Context, size int64) bool {
 			"slug", c.p.Slug, "client", c.addr, "reçus", got, "attendus", size, "err", err)
 		return false
 	}
-	df := &dataFile{path: path, number: number, size: got}
+	df := &dataFile{path: path, name: name, number: number, size: got}
 	if overflow {
 		// Dépassement : le travail est enregistré rejeté et tronqué par Ingest.
 		c.pending = append(c.pending, df)
-		if c.control == nil {
-			c.control = &controlFile{attrs: map[string]string{}}
-		}
 		c.reply(c.flush(ctx))
 		c.drain()
 		return false
@@ -475,7 +481,6 @@ func (c *session) flush(ctx context.Context) byte {
 		}
 	}
 	c.pending = nil
-	c.control = nil // le contrôle ne vaut que pour les données déjà reçues
 	return reply
 }
 
@@ -491,8 +496,17 @@ func (c *session) ingest(ctx context.Context, df *dataFile) bool {
 	defer f.Close()
 
 	attrs := map[string]string{}
-	for k, v := range c.control.attrs {
-		attrs[k] = v
+	if c.control != nil {
+		for k, v := range c.control.attrs {
+			attrs[k] = v
+		}
+		delete(attrs, "document-name")
+		if n := c.control.names[df.name]; n != "" {
+			attrs["document-name"] = n
+		}
+	}
+	if attrs["document-name"] == "" && df.name != "" {
+		attrs["document-name"] = df.name
 	}
 	j, err := c.s.jobs.Ingest(context.WithoutCancel(ctx), job.IngestRequest{
 		PrinterSlug: c.p.Slug,
@@ -528,14 +542,26 @@ func (c *session) discardPending(reason string) {
 	c.control = nil
 }
 
-// cleanup supprime les fichiers temporaires restants à la fin de la connexion.
-func (c *session) cleanup() {
+// cleanup termine la connexion : les fichiers de données reçus complets mais
+// sans fichier de contrôle sont ingérés avec des attributs minimaux (aucune
+// perte silencieuse) ; la réponse ne peut plus partir, seul le journal en témoigne.
+func (c *session) cleanup(ctx context.Context) {
+	if len(c.pending) > 0 {
+		c.s.logger.Warn("connexion LPD terminée sans fichier de contrôle, données ingérées avec attributs minimaux",
+			"slug", c.p.Slug, "client", c.addr, "fichiers", len(c.pending))
+		c.control = nil
+		c.flush(ctx)
+	}
 	c.discardPending("connexion terminée avant un travail complet")
 }
 
 // parseControl extrait les attributs d'un fichier de contrôle (RFC 1179 §6).
+// Une ligne N se rattache au fichier de données de la ligne de format voisine
+// (qui la suit ou la précède).
 func parseControl(text string) *controlFile {
-	attrs := map[string]string{"host": ""}
+	attrs := map[string]string{}
+	names := map[string]string{}
+	var current, pendingN string
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if len(line) < 2 {
@@ -550,15 +576,24 @@ func parseControl(text string) *controlFile {
 		case 'H':
 			attrs["host"] = val
 		case 'N':
-			attrs["document-name"] = val
+			if _, set := attrs["document-name"]; !set {
+				attrs["document-name"] = val
+			}
+			if current != "" && names[current] == "" {
+				names[current] = val
+			} else {
+				pendingN = val
+			}
 		case 'l', 'o', 'f', 'p', 'r', 'c', 't', 'd', 'g', 'v', 'n', 'k':
 			if _, set := attrs["lpd-format"]; !set {
 				attrs["lpd-format"] = string(line[0])
 			}
+			current = val
+			if pendingN != "" {
+				names[current] = pendingN
+				pendingN = ""
+			}
 		}
 	}
-	if attrs["host"] == "" {
-		delete(attrs, "host")
-	}
-	return &controlFile{attrs: attrs}
+	return &controlFile{attrs: attrs, names: names}
 }
