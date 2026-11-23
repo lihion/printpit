@@ -261,6 +261,8 @@ func TestJobsFilterProtocol(t *testing.T) {
 	assert.Equal(t, 1, total)
 	total, _ = list("?protocol=ipp")
 	assert.Equal(t, 0, total)
+	total, _ = list("?protocol=ipps")
+	assert.Equal(t, 0, total)
 	total, _ = list("?protocol=")
 	assert.Equal(t, 2, total)
 	total, _ = list("")

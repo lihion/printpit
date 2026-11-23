@@ -17,7 +17,9 @@ function serviceProblem(name, st) {
 
 // Retourne [{ id, label, uri?, reason? }] : une entrée par protocole actif sur l'imprimante.
 // `services` = réponse de /api/v1/services (ou null) ; `host` = nom d'hôte tapé dans le navigateur.
-export function printerUris(p, services, host) {
+export function printerUris(p, services, rawHost) {
+  // Hôte IPv6 littéral : crochets obligatoires dans une URI.
+  const host = rawHost.includes(':') && !rawHost.includes('[') ? `[${rawHost}]` : rawHost;
   const out = [];
   if (p.ipp?.enabled) {
     const st = services?.ipp;
