@@ -225,6 +225,14 @@ Create-Job, Send-Document, Close-Job, Cancel-Job, Cancel-My-Jobs, Get-Job-Attrib
 Get-Printer-Attributes, Identify-Printer. L'icône annoncée (`printer-icons`) est servie par l'IHM
 sur `/icons/printer-128.png`, accessible sans authentification.
 
+Les attributs de travail reçus (`copies`, `media`, `media-col`, `sides`, `finishings`, `page-ranges`,
+`print-content-optimize`, `print-rendering-intent`, `overrides`…) sont conservés tels quels dans le
+détail du travail, sans contrôle de leurs valeurs : Printpit montre ce que le client a demandé.
+
+**Consommables** : `printer-supply` annonce un toner noir (plus cyan, magenta et jaune pour une
+imprimante couleur) à un niveau **fixe de 80 %**, que les pannes ne modifient pas. L'état réel
+simulé se lit dans `printer-state` / `printer-state-reasons` (ex. `media-empty-error`) et via SNMP.
+
 **Certificat** : sans `PRINTPIT_TLS_CERT` / `PRINTPIT_TLS_KEY`, Printpit génère au premier démarrage
 un certificat auto-signé dans `<DATA>/tls/` (`cert.pem`, `key.pem`, soit `/data/tls/` dans l'image),
 valable pour le nom d'hôte (`<hôte>` et `<hôte>.local`) et `<PRINTPIT_MDNS_HOST>.local`. Il est

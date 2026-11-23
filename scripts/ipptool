@@ -9,7 +9,8 @@
 # - Test par défaut : ipp-everywhere.test, fourni par cups-ipp-utils sous
 #   /usr/share/cups/ipptool/. S'il est absent du paquet, il est récupéré dans
 #   les sources CUPS (examples/<test>) de la version du paquet, et c'est signalé.
-# - Options par défaut : « -V 2.0 -tv » si aucune option n'est donnée.
+# - « -V 2.0 » et « -t » sont ajoutés s'ils manquent ; sans aucune option : « -V 2.0 -tv ».
+# - Code 2 : usage incorrect ; code 3 : installation d'ipptool impossible.
 # - Sans « -f », un PDF A4 d'une page est fourni (les suites ipp-1.1/2.0 et
 #   ipp-everywhere impriment le fichier passé par -f).
 # - Le répertoire courant est monté en lecture seule sous /work : les chemins
@@ -17,27 +18,44 @@
 # Le code de sortie est celui d'ipptool.
 set -eu
 
+usage() {
+  echo "usage : $0 [options ipptool…] <uri> [test…]" >&2
+  exit 2
+}
+
 # Options ipptool : tout ce qui précède l'URI ; -f, -d, -V, -T, -i, -n, -P
 # consomment une valeur.
 opts=""
 has_f=0
+has_V=0
+has_t=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    -f) has_f=1; opts="$opts $1 $2"; shift 2 ;;
-    -d|-V|-T|-i|-n|-P) opts="$opts $1 $2"; shift 2 ;;
-    -*) opts="$opts $1"; shift ;;
+    -f|-d|-V|-T|-i|-n|-P)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "$0 : l'option $1 attend une valeur" >&2
+        usage
+      fi
+      [ "$1" = -f ] && has_f=1
+      [ "$1" = -V ] && has_V=1
+      opts="$opts $1 $2"
+      shift 2 ;;
+    -*)
+      # Grappe d'options sans valeur (ex. -tv, -tI) : -t = rapport de test.
+      case "$1" in -*t*) has_t=1 ;; esac
+      opts="$opts $1"
+      shift ;;
     *) break ;;
   esac
 done
-if [ $# -lt 1 ]; then
-  echo "usage : $0 [options ipptool…] <uri> [test…]" >&2
-  exit 2
-fi
+[ $# -ge 1 ] || usage
 uri=$1
 shift
-if [ -z "$opts" ]; then
-  opts="-V 2.0 -tv"
-fi
+# -V 2.0 (suites ipp-2.0 / ipp-everywhere) et -t sont ajoutés s'ils manquent ;
+# -v (détail des attributs) seulement si aucune option n'est donnée.
+[ -n "$opts" ] || opts="-v"
+[ "$has_t" -eq 1 ] || opts="-t $opts"
+[ "$has_V" -eq 1 ] || opts="-V 2.0 $opts"
 if [ "$has_f" -eq 0 ]; then
   opts="$opts -f /tmp/printpit-test.pdf"
 fi
@@ -51,8 +69,11 @@ fi
 inner='
 set -eu
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends cups-ipp-utils ca-certificates curl >/dev/null 2>&1
+if ! { apt-get update -qq && apt-get install -y -qq --no-install-recommends cups-ipp-utils ca-certificates curl; } >/tmp/apt.log 2>&1; then
+  cat /tmp/apt.log >&2
+  echo "printpit : installation de cups-ipp-utils impossible (accès réseau aux dépôts Debian ?)" >&2
+  exit 3
+fi
 base64 -d >/tmp/printpit-test.pdf <<EOF
 JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2Jq
 CjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2Jq
