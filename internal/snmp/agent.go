@@ -12,8 +12,14 @@ import (
 	"github.com/printpit/printpit/internal/printer"
 )
 
-// maxPacket borne la taille d'un datagramme lu.
-const maxPacket = 65535
+const (
+	// maxPacket borne la taille d'un datagramme lu.
+	maxPacket = 65535
+	// maxRepetitions plafonne le MaxRepetitions d'un GetBulk.
+	maxRepetitions = 64
+	// maxResponseSize borne une réponse GetBulk (MTU Ethernet moins en-têtes IP/UDP).
+	maxResponseSize = 1472
+)
 
 // Agent est l'agent SNMP v1/v2c en lecture seule. Une seule adresse sert
 // toutes les imprimantes : la communauté désigne celle qui répond.
@@ -142,12 +148,52 @@ func (a *Agent) handle(data []byte, addr net.Addr) (out []byte) {
 		return nil
 	}
 
-	out, err = resp.MarshalMsg()
+	if req.PDUType == gosnmp.GetBulkRequest {
+		out, err = fitBulk(resp)
+	} else {
+		out, err = resp.MarshalMsg()
+	}
 	if err != nil {
 		a.logger.Debug("encodage de la réponse SNMP impossible", "pair", addr.String(), "err", err)
 		return nil
 	}
 	return out
+}
+
+// fitBulk encode la réponse GetBulk en retirant les dernières variables tant
+// qu'elle dépasse maxResponseSize (RFC 3416 §4.2.3 : moins de variables plutôt
+// qu'un échec). Si même sans variable elle est trop grande : tooBig.
+func fitBulk(resp *gosnmp.SnmpPacket) ([]byte, error) {
+	all := resp.Variables
+	encode := func(n int) ([]byte, error) {
+		resp.Variables = all[:n]
+		return resp.MarshalMsg()
+	}
+	out, err := encode(len(all))
+	if err != nil || len(out) <= maxResponseSize {
+		return out, err
+	}
+	// Recherche dichotomique du plus grand préfixe qui tient (taille croissante en n).
+	lo, hi := 0, len(all)-1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		b, err := encode(mid)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) <= maxResponseSize {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	out, err = encode(lo)
+	if err != nil || len(out) <= maxResponseSize {
+		return out, err
+	}
+	resp.Variables = nil
+	resp.Error, resp.ErrorIndex = gosnmp.TooBig, 0
+	return resp.MarshalMsg()
 }
 
 // selectPrinter choisit l'imprimante : communauté = slug, ou communauté
@@ -228,7 +274,8 @@ func getNext(mib []Var, reqs []gosnmp.SnmpPDU, v1 bool) ([]gosnmp.SnmpPDU, gosnm
 
 // getBulk répond à un GetBulkRequest (RFC 3416 §4.2.3) : les non-répéteurs
 // sont traités comme un GetNext, les autres variables sont parcourues
-// MaxRepetitions fois (arrêt dès que toutes sont en fin de MIB).
+// MaxRepetitions fois, plafonné à maxRepetitions (arrêt dès que toutes sont
+// en fin de MIB).
 func getBulk(mib []Var, req *gosnmp.SnmpPacket) []gosnmp.SnmpPDU {
 	vars := req.Variables
 	nr := min(int(req.NonRepeaters), len(vars))
@@ -238,7 +285,7 @@ func getBulk(mib []Var, req *gosnmp.SnmpPacket) []gosnmp.SnmpPDU {
 	for _, r := range vars[nr:] {
 		cursors = append(cursors, r.Name)
 	}
-	for range req.MaxRepetitions {
+	for range min(int(req.MaxRepetitions), maxRepetitions) {
 		progressed := false
 		for i, c := range cursors {
 			v, ok := next(mib, c)

@@ -271,3 +271,49 @@ func TestAgentIgnoresBadPackets(t *testing.T) {
 }
 
 func itoa(p uint16) string { return strconv.Itoa(int(p)) }
+
+func TestGetBulkCapsRepetitions(t *testing.T) {
+	var mib []Var
+	for i := range 200 {
+		mib = append(mib, Var{OID: "1.3.6.1.4.1.99." + strconv.Itoa(1000+i), Type: gosnmp.Integer, Value: i})
+	}
+	req := &gosnmp.SnmpPacket{MaxRepetitions: 1000, Variables: []gosnmp.SnmpPDU{{Name: ".1.3.6.1.4.1.99"}}}
+	assert.Len(t, getBulk(mib, req), maxRepetitions)
+}
+
+func TestAgentGetBulkFitsInDatagram(t *testing.T) {
+	e := newEnv(t)
+	// 20 répéteurs depuis la racine, 50 répétitions : bien plus que 1472 octets
+	// sans troncature ; l'agent renvoie moins de variables plutôt qu'échouer.
+	var vars []gosnmp.SnmpPDU
+	for range 20 {
+		vars = append(vars, gosnmp.SnmpPDU{Name: ".1.3", Type: gosnmp.Null})
+	}
+	req := &gosnmp.SnmpPacket{
+		Version:        gosnmp.Version2c,
+		Community:      "public",
+		PDUType:        gosnmp.GetBulkRequest,
+		RequestID:      7,
+		MaxRepetitions: 50,
+		Variables:      vars,
+	}
+	data, err := req.MarshalMsg()
+	require.NoError(t, err)
+	c, err := net.Dial("udp", net.JoinHostPort("127.0.0.1", itoa(e.port)))
+	require.NoError(t, err)
+	defer c.Close()
+	_, err = c.Write(data)
+	require.NoError(t, err)
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 65535)
+	n, err := c.Read(buf)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, n, maxResponseSize)
+
+	resp, err := (&gosnmp.GoSNMP{Version: gosnmp.Version2c}).SnmpDecodePacket(buf[:n])
+	require.NoError(t, err)
+	assert.Equal(t, gosnmp.NoError, resp.Error)
+	assert.NotEmpty(t, resp.Variables)
+	// Premier tour : les 20 répéteurs reçoivent la première variable de la MIB.
+	assert.Equal(t, ".1.3.6.1.2.1.1.1.0", resp.Variables[0].Name)
+}
