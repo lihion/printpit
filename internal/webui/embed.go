@@ -14,13 +14,13 @@ var distFS embed.FS
 
 // Handler sert l'IHM embarquée : tout chemin qui n'est pas un fichier retombe sur
 // index.html (routage côté client). Les répertoires ne sont jamais listés.
-// IconPath sert l'icône d'imprimante générée.
 func Handler() http.Handler {
 	sub, err := fs.Sub(distFS, "dist")
 	if err != nil {
 		panic(err) // dist est garanti par go:embed
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Icône générée annoncée en IPP (printer-icons).
 		if r.URL.Path == IconPath {
 			serveIcon(w, r)
 			return
