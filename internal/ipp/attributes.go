@@ -172,7 +172,8 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	add(kw("identify-actions-supported", "display", "sound"))
 	add(kw("job-creation-attributes-supported",
 		"copies", "document-format", "media", "media-col", "sides", "print-color-mode",
-		"print-quality", "orientation-requested", "output-bin"))
+		"print-quality", "orientation-requested", "output-bin", "finishings", "page-ranges",
+		"print-content-optimize", "print-rendering-intent", "overrides"))
 	add(intsAttr("orientation-requested-default", goipp.TagEnum, 3))
 	add(intsAttr("orientation-requested-supported", goipp.TagEnum, 3, 4, 5, 6))
 	bin := "face-up"

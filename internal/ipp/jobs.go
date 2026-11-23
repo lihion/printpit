@@ -26,7 +26,9 @@ const (
 	jobStateCompleted   = 9
 )
 
-// Attributs de la requête conservés dans Job.Attributes (groupes opération et travail).
+// Attributs de la requête conservés dans Job.Attributes (groupes opération et
+// travail). Tout attribut listé dans job-creation-attributes-supported y figure :
+// l'émulateur montre ce que le client a demandé, sans contrôle des valeurs.
 var keptAttributes = []string{
 	"job-name",
 	"requesting-user-name",
@@ -38,6 +40,13 @@ var keptAttributes = []string{
 	"print-color-mode",
 	"print-quality",
 	"orientation-requested",
+	"media-col",
+	"output-bin",
+	"finishings",
+	"page-ranges",
+	"print-content-optimize",
+	"print-rendering-intent",
+	"overrides",
 }
 
 // attrText donne la forme texte d'un attribut (valeurs séparées par des virgules).
