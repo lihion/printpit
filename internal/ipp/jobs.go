@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -193,6 +194,11 @@ type errRecorder struct {
 }
 
 func (e *errRecorder) Read(p []byte) (int, error) {
+	if e.err != nil {
+		// Erreur persistante : une relecture (finish après un io.Copy
+		// interrompu) ne doit pas masquer la coupure par un io.EOF.
+		return 0, e.err
+	}
 	n, err := e.r.Read(p)
 	if err != nil && err != io.EOF && e.err == nil {
 		e.err = err
@@ -401,18 +407,27 @@ func (s *Server) getJobs(c *call) *goipp.Message {
 		// Les travaux créés et non encore reçus complets sont en attente.
 		list = append(list, s.pendingJobs(c.p.Slug)...)
 	}
+	var sel []job.Job
+	for _, j := range list {
+		if (j.Status == job.StatusHeld || j.Status == statusCreated) == (which == "not-completed") {
+			sel = append(sel, j)
+		}
+	}
+	// RFC 8011 : not-completed du plus ancien au plus récent, completed du
+	// plus récent au plus ancien (le numéro croît avec l'ordre de création).
+	sort.SliceStable(sel, func(a, b int) bool {
+		if which == "completed" {
+			return sel[a].Number > sel[b].Number
+		}
+		return sel[a].Number < sel[b].Number
+	})
+	if limit > 0 && len(sel) > limit {
+		sel = sel[:limit]
+	}
 	resp := c.newResponse(goipp.StatusOk, "")
 	groups := goipp.Groups{{Tag: goipp.TagOperationGroup, Attrs: resp.Operation}}
-	count := 0
-	for _, j := range list {
-		if (j.Status == job.StatusHeld || j.Status == statusCreated) != (which == "not-completed") {
-			continue
-		}
-		if limit > 0 && count >= limit {
-			break
-		}
+	for _, j := range sel {
 		groups = append(groups, goipp.Group{Tag: goipp.TagJobGroup, Attrs: filterJobAttrs(s.jobAttributes(c, j), requested)})
-		count++
 	}
 	return goipp.NewMessageWithGroups(resp.Version, resp.Code, resp.RequestID, groups)
 }

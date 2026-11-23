@@ -29,7 +29,7 @@ const statusCreated job.Status = "created"
 // pendingJob est un travail créé par Create-Job, en attente de ses documents.
 // Les travaux en attente vivent en mémoire : un redémarrage du processus les
 // perd (acceptable : le client reçoit alors « inconnu » et renvoie le travail) ;
-// Run supprime les fichiers temporaires orphelins au démarrage.
+// NewServer supprime les fichiers temporaires orphelins au démarrage.
 type pendingJob struct {
 	mu         sync.Mutex // sérialise les requêtes visant ce travail
 	number     int64
@@ -190,25 +190,25 @@ func (s *Server) sweepPending() {
 	}
 }
 
-// Run supprime les fichiers temporaires orphelins d'un processus précédent puis
-// oublie périodiquement les travaux créés expirés, jusqu'à l'annulation de ctx.
-// Le balayage a aussi lieu à chaque requête ; Run couvre les périodes sans trafic.
-func (s *Server) Run(ctx context.Context) {
-	if stale, err := filepath.Glob(filepath.Join(s.tmpDir(), "ipp-*")); err == nil {
-		for _, p := range stale {
-			s.pmu.Lock()
-			live := false
-			for _, pj := range s.pending {
-				live = live || pj.path == p
-			}
-			s.pmu.Unlock()
-			if !live {
-				if err := os.Remove(p); err == nil {
-					s.logger.Info("fichier temporaire IPP orphelin supprimé", "chemin", p)
-				}
-			}
+// removeOrphanTempFiles supprime les fichiers temporaires d'un processus
+// précédent. Appelée par NewServer, avant toute requête : aucun travail en
+// attente (donc aucun fichier vivant) n'existe encore.
+func (s *Server) removeOrphanTempFiles() {
+	stale, err := filepath.Glob(filepath.Join(s.tmpDir(), "ipp-*"))
+	if err != nil {
+		return
+	}
+	for _, p := range stale {
+		if err := os.Remove(p); err == nil {
+			s.logger.Info("fichier temporaire IPP orphelin supprimé", "chemin", p)
 		}
 	}
+}
+
+// Run oublie périodiquement les travaux créés expirés, jusqu'à l'annulation
+// de ctx. Le balayage a aussi lieu à chaque requête ; Run couvre les périodes
+// sans trafic. À lancer dans une goroutine au démarrage du processus.
+func (s *Server) Run(ctx context.Context) {
 	period := min(max(s.pendingTTL/2, 10*time.Millisecond), time.Minute)
 	t := time.NewTicker(period)
 	defer t.Stop()
@@ -310,20 +310,34 @@ func (s *Server) receive(c *call, closing bool) *goipp.Message {
 		return c.newResponse(goipp.StatusErrorInternal, "erreur interne")
 	}
 	cw := &countingWriter{w: w}
-	_, copyErr := io.Copy(cw, ds.r)
+	src := ds.r
+	var limit int64
+	if s.maxSize > 0 {
+		// Un octet de plus que le maximum suffit à détecter le dépassement.
+		limit = s.maxSize + 1 - pj.size
+		src = io.LimitReader(ds.r, limit)
+	}
+	_, copyErr := io.Copy(cw, src)
 	_ = w.Close()
+	if cw.err != nil {
+		// Erreur disque : le document partiel est retiré, le travail reste en attente.
+		if err := os.Truncate(pj.path, pj.size); err != nil {
+			s.logger.Error("troncature du fichier temporaire impossible", "chemin", pj.path, "err", err)
+		}
+		s.logger.Error("écriture du fichier temporaire impossible", "chemin", pj.path, "err", cw.err)
+		return c.newResponse(goipp.StatusErrorInternal, "erreur interne")
+	}
 	if copyErr != nil {
-		_ = os.Truncate(pj.path, pj.size)
-		if cw.err != nil {
-			s.logger.Error("écriture du fichier temporaire impossible", "chemin", pj.path, "err", cw.err)
-			return c.newResponse(goipp.StatusErrorInternal, "erreur interne")
-		}
-		if ds.http.err == nil {
-			return c.newResponse(goipp.StatusErrorCompressionError, "document compressé illisible")
-		}
-		return c.newResponse(goipp.StatusErrorBadRequest, "document interrompu")
+		// Flux interrompu ou gzip invalide : le travail est enregistré rejeté
+		// avec les octets reçus ; finish relit l'erreur dans ds.
+		return s.finish(c, pj, ds)
 	}
 	pj.size += cw.n
+	if limit > 0 && cw.n >= limit {
+		// Dépassement de PRINTPIT_MAX_JOB_SIZE : Ingest relit le fichier (max+1
+		// octets) et enregistre le travail tronqué, comme Print-Job.
+		return s.finish(c, pj, nil)
+	}
 	resp := c.newResponse(goipp.StatusOk, "")
 	resp.Job = filterJobAttrs(s.jobAttributes(c, pj.asJob()), []string{"job-id", "job-uri", "job-state", "job-state-reasons"})
 	return resp

@@ -34,6 +34,7 @@ type Server struct {
 	printers  *printer.Service
 	jobs      JobService
 	dataDir   string
+	maxSize   int64
 	hostname  string
 	adminPort int
 	logger    *slog.Logger
@@ -44,16 +45,20 @@ type Server struct {
 	pendingTTL time.Duration
 }
 
-// NewServer crée le serveur IPP. hostname sert d'hôte des URI quand la requête
+// NewServer crée le serveur IPP. maxJobSize borne les octets cumulés des
+// documents d'un travail créé (0 = pas de borne) ; les fichiers temporaires
+// orphelins d'un processus précédent sont supprimés ici (aucun travail en
+// attente n'existe encore). hostname sert d'hôte des URI quand la requête
 // n'a pas d'en-tête Host ; adminPort est le port de l'IHM (printer-more-info).
-func NewServer(printers *printer.Service, jobs JobService, dataDir string, hostname string, adminPort int, logger *slog.Logger) *Server {
+func NewServer(printers *printer.Service, jobs JobService, dataDir string, maxJobSize int64, hostname string, adminPort int, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{
+	s := &Server{
 		printers:   printers,
 		jobs:       jobs,
 		dataDir:    dataDir,
+		maxSize:    maxJobSize,
 		hostname:   hostname,
 		adminPort:  adminPort,
 		logger:     logger,
@@ -61,6 +66,8 @@ func NewServer(printers *printer.Service, jobs JobService, dataDir string, hostn
 		pending:    map[int64]*pendingJob{},
 		pendingTTL: defaultPendingTTL,
 	}
+	s.removeOrphanTempFiles()
+	return s
 }
 
 // Handler sert /ipp/print/{slug} : POST application/ipp uniquement.
@@ -330,6 +337,7 @@ func (s *Server) getPrinterAttributes(c *call) *goipp.Message {
 		StateReasons: reasons,
 		JobsQueued:   len(held),
 		UpTime:       max(s.upTime(now), 1),
+		OpTimeout:    int(s.pendingTTL / time.Second),
 		Now:          now,
 	}
 	resp := c.newResponse(goipp.StatusOk, "")

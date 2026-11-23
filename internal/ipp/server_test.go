@@ -38,7 +38,10 @@ type testEnv struct {
 const pdfBody = "%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
 
 // newEnv démarre un serveur IPP de test avec l'imprimante « bureau » (preset office-a4).
-func newEnv(t *testing.T) *testEnv {
+func newEnv(t *testing.T) *testEnv { return newEnvMax(t, 64<<20) }
+
+// newEnvMax fixe la taille maximale d'un travail (service et serveur IPP).
+func newEnvMax(t *testing.T, maxSize int64) *testEnv {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(t.TempDir())
@@ -53,10 +56,10 @@ func newEnv(t *testing.T) *testEnv {
 	p.IPP.Enabled = true
 	_, err = printers.Create(ctx, p)
 	require.NoError(t, err)
-	jobs := job.NewService(st, printers, bus, 64<<20, time.Now)
+	jobs := job.NewService(st, printers, bus, maxSize, time.Now)
 
 	dataDir := t.TempDir()
-	srv := NewServer(printers, jobs, dataDir, "printpit.local", 8631, slog.New(slog.DiscardHandler))
+	srv := NewServer(printers, jobs, dataDir, maxSize, "printpit.local", 8631, slog.New(slog.DiscardHandler))
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &testEnv{url: ts.URL, printers: printers, jobs: jobs, bus: bus, srv: srv, dataDir: dataDir}

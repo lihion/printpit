@@ -1,7 +1,13 @@
 package ipp
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -297,15 +303,111 @@ func TestSendDocumentMissingLastDocument(t *testing.T) {
 	assert.Equal(t, goipp.Code(goipp.StatusErrorBadRequest), out.Code)
 }
 
-func TestRunRemovesStaleTempFiles(t *testing.T) {
+func TestNewServerRemovesStaleTempFiles(t *testing.T) {
 	e := newEnv(t)
 	dir := filepath.Join(e.dataDir, "tmp")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "ipp-77"), []byte("x"), 0o600))
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { e.srv.Run(ctx); close(done) }()
-	require.Eventually(t, func() bool { return len(tmpFiles(t, e)) == 0 }, 2*time.Second, 10*time.Millisecond)
-	cancel()
-	<-done
+	NewServer(e.printers, e.jobs, e.dataDir, 0, "h", 8631, slog.New(slog.DiscardHandler))
+	assert.Empty(t, tmpFiles(t, e))
+}
+
+func TestMultipleOperationTimeOut(t *testing.T) {
+	e := newEnv(t)
+	_, out := send(t, e.printerURL("bureau"), newReq(goipp.OpGetPrinterAttributes, bureauURI), nil)
+	require.NotNil(t, out)
+	assert.Equal(t, "600", opAttr(out.Printer, "multiple-operation-time-out"))
+	assert.Equal(t, "abort-job", opAttr(out.Printer, "multiple-operation-time-out-action"))
+}
+
+func TestSendDocumentCumulativeMaxSize(t *testing.T) {
+	e := newEnvMax(t, 10)
+	id := createJob(t, e)
+	out := sendDoc(t, e, id, false, "application/octet-stream", "123456")
+	assert.Equal(t, goipp.Code(goipp.StatusOk), out.Code)
+	out = sendDoc(t, e, id, false, "application/octet-stream", "7890123456789")
+	assert.Equal(t, goipp.Code(goipp.StatusErrorRequestEntity), out.Code)
+	j := onlyJob(t, e)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.True(t, j.Truncated)
+	assert.Equal(t, "1234567890", rawOf(t, e, j))
+	assert.Empty(t, tmpFiles(t, e))
+}
+
+// truncatedSend envoie un Send-Document dont le corps est plus court que Content-Length.
+func truncatedSend(t *testing.T, e *testEnv, id string, last bool, sent string) *goipp.Message {
+	t.Helper()
+	m := jobIDReq(goipp.OpSendDocument, id)
+	m.Operation.Add(goipp.MakeAttribute("document-format", goipp.TagMimeType, goipp.String("application/pdf")))
+	m.Operation.Add(goipp.MakeAttribute("last-document", goipp.TagBoolean, goipp.Boolean(last)))
+	hdr, err := m.EncodeBytes()
+	require.NoError(t, err)
+	conn, err := net.Dial("tcp", strings.TrimPrefix(e.url, "http://"))
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = fmt.Fprintf(conn, "POST /ipp/print/bureau HTTP/1.1\r\nHost: x\r\nContent-Type: application/ipp\r\nContent-Length: %d\r\n\r\n",
+		len(hdr)+len(sent)+500)
+	require.NoError(t, err)
+	_, _ = conn.Write(hdr)
+	_, _ = conn.Write([]byte(sent))
+	require.NoError(t, conn.(*net.TCPConn).CloseWrite())
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	data, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, err)
+	var out goipp.Message
+	require.NoError(t, out.DecodeBytes(data))
+	return &out
+}
+
+func TestSendDocumentTruncatedIntermediate(t *testing.T) {
+	e := newEnv(t)
+	id := createJob(t, e)
+	sendDoc(t, e, id, false, "application/pdf", "AAA")
+	out := truncatedSend(t, e, id, false, "BBB")
+	assert.Equal(t, goipp.Code(goipp.StatusErrorBadRequest), out.Code)
+	j := onlyJob(t, e)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.Equal(t, "AAABBB", rawOf(t, e, j))
+	assert.Contains(t, j.Reason, "Flux interrompu")
+	assert.Empty(t, tmpFiles(t, e))
+}
+
+func TestSendDocumentTruncatedLast(t *testing.T) {
+	e := newEnv(t)
+	id := createJob(t, e)
+	sendDoc(t, e, id, false, "application/pdf", "AAA")
+	out := truncatedSend(t, e, id, true, "BBB")
+	assert.Equal(t, goipp.Code(goipp.StatusErrorBadRequest), out.Code)
+	j := onlyJob(t, e)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.Equal(t, "AAABBB", rawOf(t, e, j))
+}
+
+func TestGetJobsOrder(t *testing.T) {
+	e := newEnv(t)
+	e.setFault(t, printer.Fault{Type: printer.FaultPaused})
+	_, out := send(t, e.printerURL("bureau"), printReq(bureauURI), strings.NewReader(pdfBody)) // 1 retenu
+	require.NotNil(t, out)
+	id2 := createJob(t, e)                                                                    // 2 en attente
+	_, out = send(t, e.printerURL("bureau"), printReq(bureauURI), strings.NewReader(pdfBody)) // 3 retenu
+	require.NotNil(t, out)
+
+	ids := func(m *goipp.Message) []string {
+		var r []string
+		for _, g := range m.Groups {
+			if g.Tag == goipp.TagJobGroup {
+				r = append(r, opAttr(g.Attrs, "job-id"))
+			}
+		}
+		return r
+	}
+	_, out = send(t, e.printerURL("bureau"), newReq(goipp.OpGetJobs, bureauURI), nil)
+	assert.Equal(t, []string{"1", id2, "3"}, ids(out))
+
+	m := newReq(goipp.OpGetJobs, bureauURI)
+	m.Operation.Add(goipp.MakeAttribute("limit", goipp.TagInteger, goipp.Integer(2)))
+	_, out = send(t, e.printerURL("bureau"), m, nil)
+	assert.Equal(t, []string{"1", id2}, ids(out))
 }

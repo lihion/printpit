@@ -19,6 +19,7 @@ type PrinterInfo struct {
 	State        int      // 3 inactive, 4 en cours, 5 arrêtée (idem)
 	JobsQueued   int
 	UpTime       int       // secondes
+	OpTimeout    int       // multiple-operation-time-out (secondes) ; 0 = 600
 	Now          time.Time // heure courante (printer-current-time) ; zéro = time.Now()
 }
 
@@ -129,6 +130,12 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	add(kw("ipp-features-supported", "ipp-everywhere"))
 	add(kw("ipp-versions-supported", "1.1", "2.0"))
 	boolean("multiple-document-jobs-supported", true)
+	opTimeout := info.OpTimeout
+	if opTimeout <= 0 {
+		opTimeout = 600
+	}
+	add(intsAttr("multiple-operation-time-out", goipp.TagInteger, opTimeout))
+	add(kw("multiple-operation-time-out-action", "abort-job"))
 	add(kw("pdl-override-supported", "attempted"))
 	var ops []int
 	for _, op := range []goipp.Op{
