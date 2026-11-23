@@ -1,6 +1,11 @@
 #!/bin/sh
 # Construit l'IHM Svelte (Vite) dans Docker puis la copie dans internal/webui/dist,
 # d'où elle est embarquée dans le binaire Go.
+#
+# La page d'entrée construite est copiée en app.html (non versionnée) : la page
+# de secours versionnée internal/webui/dist/index.html n'est jamais modifiée,
+# et le handler sert app.html en priorité. (Le Dockerfile reconstruit l'IHM
+# lui-même et n'utilise pas ce script.)
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -9,7 +14,14 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/web":/w -w /w node:lts-alpine \
   sh -c "if [ -f package-lock.json ]; then npm ci; else npm install; fi && npm run build"
 
-# Remplacement complet : aucun fichier périmé ne doit subsister.
-rm -rf internal/webui/dist
-mkdir -p internal/webui/dist
-cp -r web/dist/. internal/webui/dist/
+# Remplacement complet hors page de secours : aucun fichier périmé ne doit subsister.
+dist=internal/webui/dist
+mkdir -p "$dist"
+find "$dist" -mindepth 1 -maxdepth 1 ! -name index.html -exec rm -rf {} +
+for f in web/dist/* web/dist/.[!.]*; do
+  [ -e "$f" ] || continue
+  case "$(basename "$f")" in
+    index.html) cp "$f" "$dist/app.html" ;;
+    *) cp -r "$f" "$dist/" ;;
+  esac
+done

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,4 +31,22 @@ func TestHandlerServesPrinterIcon(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 128, img.Bounds().Dx())
 	assert.Equal(t, 128, img.Bounds().Dy())
+}
+
+func TestHandlerPrefersBuiltApp(t *testing.T) {
+	built := fstest.MapFS{
+		"index.html": {Data: []byte("secours")},
+		"app.html":   {Data: []byte("ihm construite")},
+	}
+	for _, p := range []string{"/", "/jobs", "/index.html", "/app.html"} {
+		rec := httptest.NewRecorder()
+		handler(built).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		require.Equal(t, http.StatusOK, rec.Code, p)
+		assert.Equal(t, "ihm construite", rec.Body.String(), p)
+	}
+
+	// Sans app.html (image Docker : index.html construit), index.html est servi.
+	rec := httptest.NewRecorder()
+	handler(fstest.MapFS{"index.html": {Data: []byte("docker")}}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, "docker", rec.Body.String())
 }

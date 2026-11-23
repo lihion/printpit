@@ -1,5 +1,6 @@
 /web/node_modules
 /web/dist
 /internal/webui/dist/assets/
+/internal/webui/dist/app.html
 /printpit
 /data
