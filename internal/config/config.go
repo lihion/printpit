@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,8 @@ type Config struct {
 	TLSKey        string // PRINTPIT_TLS_KEY
 	SNMPCommunity string // PRINTPIT_SNMP_COMMUNITY
 }
+
+var mdnsHostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Load construit la configuration à partir de lookup (os.LookupEnv) ; une
 // valeur vide donne la valeur par défaut (sauf pour les adresses d'écoute :
@@ -76,8 +79,10 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 	c.MDNSIface = getenv("PRINTPIT_MDNS_IFACE")
-	mh, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(orDefault(getenv("PRINTPIT_MDNS_HOST"), "printpit"))), ".")
-	c.MDNSHost = orDefault(mh, "printpit")
+	c.MDNSHost = strings.ToLower(strings.TrimSpace(orDefault(getenv("PRINTPIT_MDNS_HOST"), "printpit")))
+	if !mdnsHostRe.MatchString(c.MDNSHost) {
+		return Config{}, fmt.Errorf("PRINTPIT_MDNS_HOST invalide : %q (un seul label de 1 à 63 caractères [a-z0-9-], sans « - » en début ni en fin)", c.MDNSHost)
+	}
 	c.TLSCert = getenv("PRINTPIT_TLS_CERT")
 	c.TLSKey = getenv("PRINTPIT_TLS_KEY")
 	c.SNMPCommunity = orDefault(getenv("PRINTPIT_SNMP_COMMUNITY"), "public")

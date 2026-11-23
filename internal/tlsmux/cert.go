@@ -10,10 +10,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -32,6 +34,14 @@ func LoadOrCreate(dataDir, certFile, keyFile, hostname string, extraNames ...str
 		keyFile = filepath.Join(dir, "key.pem")
 		_, errC := os.Stat(certFile)
 		_, errK := os.Stat(keyFile)
+		missing := wantedNames(hostname, extraNames)
+		if errC == nil && errK == nil {
+			// Certificat auto-généré existant : régénéré s'il lui manque un nom voulu.
+			if m := missingNames(certFile, keyFile, missing); len(m) > 0 {
+				slog.Info("certificat TLS auto-signé régénéré : noms manquants", "noms", m)
+				errC = os.ErrNotExist
+			}
+		}
 		if errC != nil || errK != nil {
 			if err := generate(dir, certFile, keyFile, hostname, extraNames); err != nil {
 				return nil, fmt.Errorf("génération du certificat TLS : %w", err)
@@ -43,6 +53,39 @@ func LoadOrCreate(dataDir, certFile, keyFile, hostname string, extraNames ...str
 		return nil, fmt.Errorf("chargement du certificat TLS : %w", err)
 	}
 	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+}
+
+// wantedNames liste les noms (SAN) attendus d'un certificat auto-signé.
+func wantedNames(hostname string, extra []string) []string {
+	var names []string
+	if hostname != "" {
+		names = append(names, hostname, hostname+".local")
+	}
+	for _, n := range extra {
+		if n != "" {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+// missingNames retourne les noms de want absents du certificat (illisible = tous).
+func missingNames(certFile, keyFile string, want []string) []string {
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil || len(pair.Certificate) == 0 {
+		return want
+	}
+	crt, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return want
+	}
+	var out []string
+	for _, n := range want {
+		if !slices.Contains(crt.DNSNames, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func generate(dir, certFile, keyFile, hostname string, extraNames []string) error {

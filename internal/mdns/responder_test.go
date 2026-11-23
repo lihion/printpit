@@ -1,8 +1,11 @@
 package mdns
 
 import (
+	"fmt"
 	"log/slog"
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,25 +15,15 @@ import (
 
 func testResponder() *Responder {
 	r := NewResponder("printpit", "", slog.New(slog.DiscardHandler))
-	r.ipsFn = func() []net.IP { return []net.IP{net.IPv4(192, 168, 1, 84)} }
+	r.ipsFn = func(int) []net.IP { return []net.IP{net.IPv4(192, 168, 1, 84)} }
 	return r
 }
 
-// add enregistre une instance sans ouvrir de socket.
+// add enregistre une instance sans ouvrir de socket ni émettre.
 func add(r *Responder, name, service string, port int) *instance {
-	h, _ := registerOffline(r, name, service, port)
-	return h
-}
-
-func registerOffline(r *Responder, name, service string, port int) (*instance, string) {
-	parts := splitService(service)
-	typeName := dns.Fqdn(parts[0] + ".local")
-	in := &instance{fqdn: escapeLabel(name) + "." + typeName, typeName: typeName, port: port, txt: []string{"txtvers=1", "rp=x"}}
-	for _, st := range parts[1:] {
-		in.subtypes = append(in.subtypes, st+"._sub."+typeName)
-	}
-	r.instances[lower(in.fqdn)] = in
-	return in, in.fqdn
+	in := newInstance(name, service, port, []string{"txtvers=1", "rp=x"})
+	r.instances[in.key] = in
+	return in
 }
 
 func query(name string, qtype uint16) *dns.Msg {
@@ -51,7 +44,7 @@ func TestSubtypePTRQuery(t *testing.T) {
 	r := testResponder()
 	in := add(r, "Bureau A4", "_ipp._tcp,_universal,_print", 631)
 
-	resp, unicast := r.respond(query("_universal._sub._ipp._tcp.local.", dns.TypePTR), false)
+	resp, unicast := r.respond(query("_universal._sub._ipp._tcp.local.", dns.TypePTR), false, 0)
 	require.NotNil(t, resp)
 	require.False(t, unicast)
 	require.Len(t, resp.Answer, 1)
@@ -69,34 +62,39 @@ func TestSubtypePTRQuery(t *testing.T) {
 	require.NotZero(t, srv.Hdr.Class&cacheFlushBit)
 
 	// Type de base, _services et instance.
-	resp, _ = r.respond(query("_ipp._tcp.local.", dns.TypePTR), false)
+	resp, _ = r.respond(query("_ipp._tcp.local.", dns.TypePTR), false, 0)
 	require.Equal(t, "_ipp._tcp.local.", resp.Answer[0].Header().Name)
-	resp, _ = r.respond(query("_services._dns-sd._udp.local.", dns.TypePTR), false)
+	resp, _ = r.respond(query("_services._dns-sd._udp.local.", dns.TypePTR), false, 0)
 	require.Equal(t, "_ipp._tcp.local.", resp.Answer[0].(*dns.PTR).Ptr)
-	resp, _ = r.respond(query(in.fqdn, dns.TypeANY), false)
+	resp, _ = r.respond(query(in.key, dns.TypeANY), false, 0)
 	require.Equal(t, 1, rrTypes(resp.Answer)[dns.TypeSRV])
 	require.Equal(t, 1, rrTypes(resp.Answer)[dns.TypeTXT])
-	resp, _ = r.respond(query("autre._ipp._tcp.local.", dns.TypeSRV), false)
+	resp, _ = r.respond(query("autre._ipp._tcp.local.", dns.TypeSRV), false, 0)
 	require.Nil(t, resp)
 }
 
 func TestHostAQuery(t *testing.T) {
 	r := testResponder()
-	resp, _ := r.respond(query("PrintPit.local.", dns.TypeA), false)
+	resp, _ := r.respond(query("PrintPit.local.", dns.TypeA), false, 0)
 	require.NotNil(t, resp)
 	require.Len(t, resp.Answer, 1)
 	a := resp.Answer[0].(*dns.A)
 	require.Equal(t, "192.168.1.84", a.A.String())
 	require.EqualValues(t, ttlHost, a.Hdr.Ttl)
-	resp, _ = r.respond(query("printpit.local.", dns.TypeAAAA), false)
-	require.Nil(t, resp)
+	// Pas d'IPv6 : NSEC en additionnel (A) ou en réponse (AAAA).
+	require.Len(t, resp.Extra, 1)
+	nsec := resp.Extra[0].(*dns.NSEC)
+	require.Equal(t, []uint16{dns.TypeA}, nsec.TypeBitMap)
+	resp, _ = r.respond(query("printpit.local.", dns.TypeAAAA), false, 0)
+	require.NotNil(t, resp)
+	require.IsType(t, &dns.NSEC{}, resp.Answer[0])
 }
 
 func TestQUBitUnicast(t *testing.T) {
 	r := testResponder()
 	q := query("printpit.local.", dns.TypeA)
 	q.Question[0].Qclass |= cacheFlushBit
-	resp, unicast := r.respond(q, false)
+	resp, unicast := r.respond(q, false, 0)
 	require.NotNil(t, resp)
 	require.True(t, unicast)
 }
@@ -105,7 +103,7 @@ func TestLegacyUnicastReply(t *testing.T) {
 	r := testResponder()
 	q := query("printpit.local.", dns.TypeA)
 	q.Id = 4242
-	resp, _ := r.respond(q, true)
+	resp, _ := r.respond(q, true, 0)
 	require.EqualValues(t, 4242, resp.Id)
 	require.Equal(t, q.Question, resp.Question)
 	rr := resp.Answer[0].Header()
@@ -116,20 +114,19 @@ func TestLegacyUnicastReply(t *testing.T) {
 func TestGoodbyeKeepsHostRecords(t *testing.T) {
 	r := testResponder()
 	add(r, "A", "_ipp._tcp", 631)
-	in := add(r, "B", "_ipp._tcp", 632)
-	h := &handle{r: r, in: in, key: lower(in.fqdn), done: make(chan struct{})}
+	h := r.register("B", "_ipp._tcp", 632, nil)
 	h.Shutdown()
 	h.Shutdown() // idempotent
 
-	resp, _ := r.respond(query("printpit.local.", dns.TypeA), false)
+	resp, _ := r.respond(query("printpit.local.", dns.TypeA), false, 0)
 	require.NotNil(t, resp, "adresse d'hôte toujours servie")
-	resp, _ = r.respond(query("_services._dns-sd._udp.local.", dns.TypePTR), false)
+	resp, _ = r.respond(query("_services._dns-sd._udp.local.", dns.TypePTR), false, 0)
 	require.NotNil(t, resp, "_services toujours servi : l'autre instance reste")
-	resp, _ = r.respond(query("_ipp._tcp.local.", dns.TypePTR), false)
+	resp, _ = r.respond(query("_ipp._tcp.local.", dns.TypePTR), false, 0)
 	require.Len(t, resp.Answer, 1)
 
 	// Le message de goodbye ne contient que l'instance, à TTL 0.
-	msg := goodbyeMsg(r, in)
+	msg := goodbyeMsg(r, h.in)
 	require.NotEmpty(t, msg.Answer)
 	for _, rr := range msg.Answer {
 		require.Zero(t, rr.Header().Ttl)
@@ -138,8 +135,68 @@ func TestGoodbyeKeepsHostRecords(t *testing.T) {
 	}
 }
 
+// Aucune annonce ne doit suivre le goodbye (course avec la 2e annonce différée).
+func TestNoAnnounceAfterGoodbye(t *testing.T) {
+	old := announceDelay
+	announceDelay = time.Millisecond
+	t.Cleanup(func() { announceDelay = old })
+
+	for i := 0; i < 100; i++ {
+		r := testResponder()
+		var mu sync.Mutex
+		var ttls []uint32
+		r.onSend = func(m *dns.Msg, _ int) {
+			mu.Lock()
+			defer mu.Unlock()
+			ttls = append(ttls, m.Answer[0].Header().Ttl)
+		}
+		h := r.register("A", "_ipp._tcp", 631, nil)
+		time.Sleep(time.Duration(i%3) * 500 * time.Microsecond)
+		h.Shutdown()
+		time.Sleep(3 * time.Millisecond)
+		mu.Lock()
+		require.NotEmpty(t, ttls)
+		require.Zero(t, ttls[len(ttls)-1], "le goodbye doit être le dernier message : %v", ttls)
+		mu.Unlock()
+	}
+}
+
+func TestFitMessages(t *testing.T) {
+	r := testResponder()
+	for i := 0; i < 6; i++ {
+		in := add(r, fmt.Sprintf("Imprimante bureau numéro %d", i), "_ipp._tcp,_universal", 631+i)
+		in.txt = []string{strings.Repeat("x", 250), strings.Repeat("y", 250), strings.Repeat("z", 250), strings.Repeat("w", 250)}
+	}
+	resp, _ := r.respond(query("_ipp._tcp.local.", dns.TypePTR), false, 0)
+	require.Greater(t, resp.Len(), maxMessage, "la réponse complète est trop grande")
+	msgs := fitMessages(resp, maxMessage)
+	total := 0
+	for _, m := range msgs {
+		require.LessOrEqual(t, m.Len(), maxMessage)
+		total += len(m.Answer)
+	}
+	require.Equal(t, 6, total)
+	require.Empty(t, msgs[0].Extra, "additionnels supprimés d'abord")
+
+	// Beaucoup de réponses : découpage en plusieurs messages.
+	r2 := testResponder()
+	for i := 0; i < 40; i++ {
+		add(r2, fmt.Sprintf("Une imprimante au nom assez long pour remplir le message %02d", i), "_ipp._tcp", 631)
+	}
+	resp, _ = r2.respond(query("_ipp._tcp.local.", dns.TypePTR), false, 0)
+	msgs = fitMessages(resp, maxMessage)
+	require.Greater(t, len(msgs), 1)
+	total = 0
+	for _, m := range msgs {
+		require.LessOrEqual(t, m.Len(), maxMessage)
+		total += len(m.Answer)
+	}
+	require.Equal(t, 40, total)
+}
+
 func TestInstanceEscapingAndTruncation(t *testing.T) {
-	in, fqdn := registerOffline(testResponder(), `Salle 1.2\x`, "_ipp._tcp", 631)
+	in := add(testResponder(), `Salle 1.2\x`, "_ipp._tcp", 631)
+	fqdn := in.fqdn
 	require.Equal(t, `Salle 1\.2\\x._ipp._tcp.local.`, fqdn)
 	require.Equal(t, fqdn, in.fqdn)
 
@@ -164,10 +221,11 @@ func TestInstanceEscapingAndTruncation(t *testing.T) {
 func TestServeLegacyUnicast(t *testing.T) {
 	r := testResponder()
 	add(r, "Bureau A4", "_ipp._tcp,_universal", 631)
+	add(r, "Même nom (2)", "_ipp._tcp", 632)
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	done := make(chan struct{})
-	go func() { r.serve(conn); close(done) }()
+	go func() { r.serve(conn, nil); close(done) }()
 	t.Cleanup(func() { _ = conn.Close(); <-done })
 
 	c := &dns.Client{Net: "udp", Timeout: 2 * time.Second}
@@ -180,4 +238,16 @@ func TestServeLegacyUnicast(t *testing.T) {
 	resp, _, err = c.Exchange(query("printpit.local.", dns.TypeA), conn.LocalAddr().String())
 	require.NoError(t, err)
 	require.Equal(t, "192.168.1.84", resp.Answer[0].(*dns.A).A.String())
+
+	// Noms d'instance sur le fil (espace, accent, parenthèses) : SRV/TXT/ANY.
+	for name, port := range map[string]uint16{"Bureau A4._ipp._tcp.local.": 631, "Même nom (2)._ipp._tcp.local.": 632} {
+		for _, qt := range []uint16{dns.TypeSRV, dns.TypeTXT, dns.TypeANY} {
+			resp, _, err = c.Exchange(query(name, qt), conn.LocalAddr().String())
+			require.NoError(t, err, "%s %d", name, qt)
+			require.NotEmpty(t, resp.Answer, "%s %d", name, qt)
+			if qt == dns.TypeSRV {
+				require.Equal(t, port, resp.Answer[0].(*dns.SRV).Port)
+			}
+		}
+	}
 }

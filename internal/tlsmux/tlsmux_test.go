@@ -150,3 +150,22 @@ func TestGeneratedCertIncludesExtraNames(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, crt.DNSNames, "printpit.local")
 }
+
+func TestAutoCertRegeneratedWhenNameMissing(t *testing.T) {
+	dir := t.TempDir()
+	_, err := LoadOrCreate(dir, "", "", "hote")
+	require.NoError(t, err)
+	read := func() []string {
+		b, err := os.ReadFile(filepath.Join(dir, "tls", "cert.pem"))
+		require.NoError(t, err)
+		blk, _ := pem.Decode(b)
+		crt, err := parse(blk.Bytes)
+		require.NoError(t, err)
+		return crt.DNSNames
+	}
+	require.NotContains(t, read(), "printpit.local")
+	_, err = LoadOrCreate(dir, "", "", "hote", "printpit.local")
+	require.NoError(t, err)
+	require.Contains(t, read(), "printpit.local")
+	require.Contains(t, read(), "hote.local")
+}

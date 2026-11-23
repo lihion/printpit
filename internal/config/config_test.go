@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -51,9 +52,13 @@ func TestLoadNetworkDefaults(t *testing.T) {
 	assert.Equal(t, "mon-hote", c.Hostname)
 	assert.Equal(t, "printpit", c.MDNSHost)
 
-	c, err = Load(env(map[string]string{"PRINTPIT_MDNS_HOST": "Imprimantes.local"}))
+	c, err = Load(env(map[string]string{"PRINTPIT_MDNS_HOST": "Imprimantes"}))
 	require.NoError(t, err)
 	assert.Equal(t, "imprimantes", c.MDNSHost)
+	for _, bad := range []string{"a.b", "-a", "a-", "a b", "é", "a_b", strings.Repeat("a", 64)} {
+		_, err = Load(env(map[string]string{"PRINTPIT_MDNS_HOST": bad}))
+		assert.ErrorContains(t, err, "PRINTPIT_MDNS_HOST", bad)
+	}
 
 	c, err = Load(env(nil))
 	require.NoError(t, err)
