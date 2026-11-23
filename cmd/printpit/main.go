@@ -21,6 +21,7 @@ import (
 	"github.com/printpit/printpit/internal/events"
 	"github.com/printpit/printpit/internal/ipp"
 	"github.com/printpit/printpit/internal/job"
+	"github.com/printpit/printpit/internal/lpd"
 	"github.com/printpit/printpit/internal/mdns"
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/raw"
@@ -157,11 +158,9 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		wg.Wait()
 	}()
 
-	// État des services réseau ; LPD, SNMP et mDNS sont branchés par les tâches suivantes.
+	// État des services réseau ; SNMP est branché par une tâche suivante.
 	svc := services.NewRegistry()
-	for _, n := range []string{"lpd", "snmp"} {
-		svc.Set(n, services.Status{})
-	}
+	svc.Set("snmp", services.Status{})
 
 	ln, err := net.Listen("tcp", cfg.UIAddr)
 	if err != nil {
@@ -228,7 +227,31 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		}
 	}
 
-	// Annonces mDNS / DNS-SD (le port LPD sera renseigné avec le serveur LPD).
+	// Serveur LPD (RFC 1179) ; un échec d'écoute est signalé sans arrêter le reste.
+	lpdPort := 0 // port annoncé en mDNS ; 0 tant que LPD n'écoute pas
+	if cfg.LPDAddr == "" {
+		svc.Set("lpd", services.Status{})
+	} else if lpdLn, e := net.Listen("tcp", cfg.LPDAddr); e != nil {
+		logger.Error("écoute LPD impossible", "adresse", cfg.LPDAddr, "erreur", e)
+		svc.Set("lpd", services.Status{Enabled: true, Addr: cfg.LPDAddr, Error: e.Error()})
+	} else {
+		if ta, ok := lpdLn.Addr().(*net.TCPAddr); ok {
+			lpdPort = ta.Port
+		}
+		svc.Set("lpd", services.Status{Enabled: true, Listening: true, Addr: lpdLn.Addr().String()})
+		logger.Info("LPD à l'écoute", "adresse", lpdLn.Addr().String())
+		lpdSrv := lpd.NewServer(printers, jobs, cfg.DataDir, cfg.MaxJobSize, cfg.RawIdleTimeout, logger)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if e := lpdSrv.Serve(runCtx, lpdLn); e != nil {
+				logger.Error("serveur LPD arrêté", "erreur", e)
+				svc.Set("lpd", services.Status{Enabled: true, Addr: cfg.LPDAddr, Error: e.Error()})
+			}
+		}()
+	}
+
+	// Annonces mDNS / DNS-SD.
 	if !cfg.MDNS {
 		svc.Set("mdns", services.Status{})
 	} else {
@@ -238,7 +261,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		}
 		adminURL := "http://" + net.JoinHostPort(cfg.MDNSHost+".local", uiPort)
 		responder := mdns.NewResponder(cfg.MDNSHost, cfg.MDNSIface, logger)
-		adv := mdns.NewAdvertiser(printers, bus, responder, mdns.Ports{IPP: ippPort}, adminURL, logger)
+		adv := mdns.NewAdvertiser(printers, bus, responder, mdns.Ports{IPP: ippPort, LPD: lpdPort}, adminURL, logger)
 		adv.OnStatus = func(listening bool, errMsg string) {
 			svc.Set("mdns", services.Status{Enabled: true, Listening: listening, Error: errMsg})
 		}
