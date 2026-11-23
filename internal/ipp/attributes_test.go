@@ -207,7 +207,6 @@ func TestRound1Attributes(t *testing.T) {
 		"pdf-versions-supported"} {
 		assert.NotNil(t, find(attrs, n), n)
 	}
-	assert.Nil(t, find(attrs, "printer-icons"))
 	assert.Equal(t, []string{"auto", "color", "monochrome"}, strs(t, attrs, "print-color-mode-supported"))
 	assert.Equal(t, []string{"true"}, strs(t, attrs, "printer-is-accepting-jobs"))
 

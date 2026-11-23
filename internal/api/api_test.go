@@ -20,6 +20,7 @@ import (
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/services"
 	"github.com/printpit/printpit/internal/store"
+	"github.com/printpit/printpit/internal/webui"
 )
 
 type env struct {
@@ -442,4 +443,14 @@ func TestServicesEndpoint(t *testing.T) {
 	require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
 	assert.Equal(t, "port pris", got["ipp"]["error"])
 	assert.Equal(t, true, got["ipp"]["enabled"])
+}
+
+// L'icône d'imprimante (printer-icons) est lue par les clients IPP sans identifiants.
+func TestPrinterIconNoAuth(t *testing.T) {
+	ui := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	e := newEnv(t, "u", "p", ui)
+	resp, _ := e.do(t, "GET", webui.IconPath, "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = e.do(t, "GET", "/", "")
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 }

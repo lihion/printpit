@@ -89,3 +89,22 @@ func TestChangeDateTimeIsServerStart(t *testing.T) {
 	v := find(attrs, "printer-config-change-date-time").Values[0].V.(goipp.Time)
 	assert.True(t, v.Time.Equal(in.Now.Add(-60*time.Second)), v.Time)
 }
+
+// PWG 5100.14 : printer-icons (1setOf uri), servie par l'IHM.
+func TestPrinterIconsAttribute(t *testing.T) {
+	p := preset(t, "office-a4")
+	in := info(p)
+	in.IconURL = "http://h:8631/icons/printer-128.png"
+	attrs := PrinterAttributes(in, nil)
+	assert.Equal(t, []string{in.IconURL}, strs(t, attrs, "printer-icons"))
+	assert.Equal(t, goipp.TagURI, find(attrs, "printer-icons").Values[0].T)
+}
+
+func TestGetPrinterAttributesIconURL(t *testing.T) {
+	e := newEnv(t)
+	m := newReq(goipp.OpGetPrinterAttributes, "ipp://localhost:631/ipp/print/bureau")
+	m.Operation.Add(goipp.MakeAttribute("requested-attributes", goipp.TagKeyword, goipp.String("printer-icons")))
+	_, out := send(t, e.printerURL("bureau"), m, nil)
+	require.NotNil(t, out)
+	assert.Regexp(t, `^http://127\.0\.0\.1:8631/icons/printer-128\.png$`, opAttr(out.Printer, "printer-icons"))
+}

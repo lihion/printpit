@@ -17,6 +17,7 @@ import (
 
 	"github.com/printpit/printpit/internal/job"
 	"github.com/printpit/printpit/internal/printer"
+	"github.com/printpit/printpit/internal/webui"
 )
 
 // JobService regroupe les opérations de job.Service utilisées par le serveur IPP.
@@ -354,6 +355,7 @@ func (s *Server) getPrinterAttributes(c *call) *goipp.Message {
 		Printer:      c.p,
 		URIs:         c.uris,
 		AdminURL:     s.adminURL(c.host),
+		IconURL:      s.adminURL(c.host) + webui.IconPath,
 		State:        state,
 		StateReasons: reasons,
 		JobsQueued:   len(held),

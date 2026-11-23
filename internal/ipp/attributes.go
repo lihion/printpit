@@ -16,6 +16,7 @@ type PrinterInfo struct {
 	Printer      printer.Printer
 	URIs         []string // ipp puis ipps
 	AdminURL     string
+	IconURL      string // printer-icons ; vide = attribut omis
 	StateReasons []string // dérivés par le serveur de StateFromFault(Printer.Fault)
 	State        int      // 3 inactive, 4 en cours, 5 arrêtée (idem)
 	JobsQueued   int
@@ -289,7 +290,9 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	}
 	boolean("color-supported", p.Color)
 	add(kw("pdf-versions-supported", "adobe-1.3", "adobe-1.4", "adobe-1.5", "adobe-1.6", "adobe-1.7", "iso-32000-1_2008"))
-	// printer-icons est volontairement omis : l'IHM ne sert pas encore d'icône.
+	if info.IconURL != "" {
+		add(strAttr("printer-icons", goipp.TagURI, []string{info.IconURL}))
+	}
 	supplies, descriptions := supplyValues(p)
 	supply := goipp.Attribute{Name: "printer-supply"}
 	for _, v := range supplies {

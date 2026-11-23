@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,4 +19,15 @@ func TestHandlerServesIndexAndFallback(t *testing.T) {
 		assert.Contains(t, rec.Body.String(), `<div id="app">`, p)
 		assert.Equal(t, "no-cache", rec.Header().Get("Cache-Control"), p)
 	}
+}
+
+func TestHandlerServesPrinterIcon(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, IconPath, nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "image/png", rec.Header().Get("Content-Type"))
+	img, err := png.Decode(rec.Body)
+	require.NoError(t, err)
+	assert.Equal(t, 128, img.Bounds().Dx())
+	assert.Equal(t, 128, img.Bounds().Dy())
 }
