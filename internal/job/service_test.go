@@ -394,3 +394,34 @@ func TestIngestSeedsLazilyWithoutInit(t *testing.T) {
 	svc2 := job.NewService(st, fp, events.NewBus(), 1<<20, time.Now)
 	assert.EqualValues(t, 4, ingestOne(t, svc2, job.IngestRequest{}).Number)
 }
+
+func TestCancel(t *testing.T) {
+	svc, _, bus, fp := newService(t, 1<<20)
+	ctx := context.Background()
+	fp.setFault("p", &printer.Fault{Type: printer.FaultPaused})
+	held, err := svc.Ingest(ctx, job.IngestRequest{
+		PrinterSlug: "p",
+		Body:        strings.NewReader("a"),
+		Fault:       &printer.Fault{Type: printer.FaultPaused},
+	})
+	require.NoError(t, err)
+	done, err := svc.Ingest(ctx, job.IngestRequest{PrinterSlug: "q", Body: strings.NewReader("b")})
+	require.NoError(t, err)
+
+	ch, cancel := bus.Subscribe(8)
+	defer cancel()
+	require.NoError(t, svc.Cancel(ctx, held.ID))
+	got, err := svc.Get(ctx, held.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusCanceled, got.Status)
+	assert.NotNil(t, got.CompletedAt)
+	ev := <-ch
+	assert.Equal(t, events.JobUpdated, ev.Type)
+
+	assert.ErrorIs(t, svc.Cancel(ctx, held.ID), job.ErrNotCancelable)
+	assert.ErrorIs(t, svc.Cancel(ctx, done.ID), job.ErrNotCancelable)
+
+	byNum, err := svc.GetByNumber(ctx, done.Number)
+	require.NoError(t, err)
+	assert.Equal(t, done.ID, byNum.ID)
+}

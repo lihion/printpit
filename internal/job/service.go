@@ -29,7 +29,11 @@ type Store interface {
 	DeleteJob(ctx context.Context, id string) error
 	DeleteAllJobs(ctx context.Context) error
 	MaxNumber(ctx context.Context) (int64, error)
+	GetJobByNumber(ctx context.Context, n int64) (Job, error)
 }
+
+// ErrNotCancelable signale l'annulation d'un travail qui n'est pas retenu.
+var ErrNotCancelable = errors.New("seul un travail retenu peut être annulé")
 
 // PrinterLookup donne accès aux imprimantes et à la levée de leurs pannes.
 type PrinterLookup interface {
@@ -321,6 +325,32 @@ func (s *Service) Wait(ctx context.Context, f Filter, since time.Time) (Job, err
 // Get rend un travail par identifiant.
 func (s *Service) Get(ctx context.Context, id string) (Job, error) {
 	return s.store.GetJob(ctx, id)
+}
+
+// GetByNumber rend un travail par numéro (job-id IPP, numéro LPD).
+func (s *Service) GetByNumber(ctx context.Context, n int64) (Job, error) {
+	return s.store.GetJobByNumber(ctx, n)
+}
+
+// Cancel annule un travail retenu (statut canceled) et publie job.updated.
+// Un travail dans un autre état renvoie ErrNotCancelable.
+func (s *Service) Cancel(ctx context.Context, id string) error {
+	j, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return err
+	}
+	if j.Status != StatusHeld {
+		return fmt.Errorf("travail %s (%s) : %w", id, j.Status, ErrNotCancelable)
+	}
+	done := s.now()
+	j.Status = StatusCanceled
+	j.Reason = "Annulé par l'utilisateur"
+	j.CompletedAt = &done
+	if err := s.store.UpdateJob(ctx, j); err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{Type: events.JobUpdated, Data: j})
+	return nil
 }
 
 // List rend les travaux filtrés et le total.

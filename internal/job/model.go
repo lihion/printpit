@@ -14,6 +14,7 @@ const (
 	StatusCompleted Status = "completed"
 	StatusHeld      Status = "held"
 	StatusRejected  Status = "rejected"
+	StatusCanceled  Status = "canceled" // annulé par le client (depuis « held » uniquement)
 )
 
 // Job est un travail d'impression capturé.

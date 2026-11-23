@@ -15,8 +15,8 @@ type PrinterInfo struct {
 	Printer      printer.Printer
 	URIs         []string // ipp puis ipps
 	AdminURL     string
-	StateReasons []string
-	State        int // 3 inactive, 4 en cours, 5 arrêtée
+	StateReasons []string // dérivés par le serveur de StateFromFault(Printer.Fault)
+	State        int      // 3 inactive, 4 en cours, 5 arrêtée (idem)
 	JobsQueued   int
 	UpTime       int       // secondes
 	Now          time.Time // heure courante (printer-current-time) ; zéro = time.Now()
@@ -62,6 +62,7 @@ var jobTemplateNames = map[string]bool{
 	"print-quality-default": true, "print-quality-supported": true,
 	"printer-resolution-default": true, "printer-resolution-supported": true,
 	"sides-default": true, "sides-supported": true,
+	"multiple-document-handling-supported": true,
 }
 
 const mediaColDatabaseName = "media-col-database"
@@ -241,9 +242,9 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	add(strAttr("printer-uri-supported", goipp.TagURI, info.URIs))
 	add(strAttr("printer-uuid", goipp.TagURI, []string{"urn:uuid:" + p.UUID}))
 	// Pas de suivi d'horodatage : les changements de configuration et d'état
-	// sont rapportés à l'instant du démarrage (secondes d'uptime, comme printer-up-time).
-	add(intsAttr("printer-config-change-time", goipp.TagInteger, upTime))
-	add(intsAttr("printer-state-change-time", goipp.TagInteger, upTime))
+	// sont rapportés au démarrage du serveur (printer-up-time = 1).
+	add(intsAttr("printer-config-change-time", goipp.TagInteger, 1))
+	add(intsAttr("printer-state-change-time", goipp.TagInteger, 1))
 	now := info.Now
 	if now.IsZero() {
 		now = time.Now()
