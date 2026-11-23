@@ -19,8 +19,12 @@ import (
 )
 
 // defaultPendingTTL est la durée sans activité après laquelle un travail créé
-// (Create-Job) est oublié et son fichier temporaire supprimé.
+// (Create-Job) est abandonné (multiple-operation-time-out-action = abort-job) :
+// il est enregistré rejeté avec les documents déjà reçus.
 const defaultPendingTTL = 10 * time.Minute
+
+// drainLimit borne la lecture du corps restant d'un document refusé.
+const drainLimit = 16 << 20
 
 // statusCreated est le statut local d'un travail créé et non encore ingéré
 // (job-state 3 pending) ; il n'existe jamais dans le magasin.
@@ -34,6 +38,8 @@ type pendingJob struct {
 	mu         sync.Mutex // sérialise les requêtes visant ce travail
 	number     int64
 	slug       string
+	scheme     string // protocole de la requête Create-Job ("ipp" ou "ipps")
+	client     string // IP du client de la requête Create-Job
 	attrs      map[string]string
 	path       string
 	size       int64 // octets déjà écrits dans le fichier temporaire
@@ -71,6 +77,8 @@ func (s *Server) createJob(c *call) *goipp.Message {
 	pj := &pendingJob{
 		number:  n,
 		slug:    c.p.Slug,
+		scheme:  c.scheme,
+		client:  c.client,
 		attrs:   requestAttributes(c.req),
 		path:    path,
 		format:  firstValue(c.req.Operation, "document-format"),
@@ -164,8 +172,8 @@ func (s *Server) idleSince(pj *pendingJob) time.Duration {
 	return time.Since(pj.last)
 }
 
-// sweepPending oublie les travaux créés restés sans activité plus que pendingTTL.
-// Un travail dont une requête est en cours est ignoré.
+// sweepPending abandonne les travaux créés restés sans activité plus que
+// pendingTTL (abort-job). Un travail dont une requête est en cours est ignoré.
 func (s *Server) sweepPending() {
 	s.pmu.Lock()
 	var candidates []*pendingJob
@@ -180,15 +188,60 @@ func (s *Server) sweepPending() {
 			continue
 		}
 		if !pj.closed && s.idleSince(pj) >= s.pendingTTL {
-			s.removePending(pj)
-			s.logger.Info("travail IPP créé expiré, oublié",
-				"slug", pj.slug,
-				"numéro", pj.number,
-				"octets reçus", pj.size)
+			s.abandon(pj)
 		}
 		pj.mu.Unlock()
 	}
 }
+
+// errAbandoned termine le corps d'un travail expiré : Ingest l'enregistre
+// rejeté (aborted en IPP) avec les octets déjà reçus.
+var errAbandoned = &job.AbortError{Reason: "Travail abandonné : dernier document jamais reçu"}
+
+// abandon enregistre le travail expiré, rejeté, avec les documents déjà reçus
+// (même sans aucun document : le client l'a vu exister), puis le retire.
+// pj.mu doit être tenu par l'appelant.
+func (s *Server) abandon(pj *pendingJob) {
+	defer s.removePending(pj)
+	file, err := os.Open(pj.path)
+	if err != nil {
+		s.logger.Error("lecture du fichier temporaire impossible, travail expiré perdu",
+			"chemin", pj.path, "numéro", pj.number, "err", err)
+		return
+	}
+	defer file.Close()
+	attrs := make(map[string]string, len(pj.attrs)+1)
+	for k, v := range pj.attrs {
+		attrs[k] = v
+	}
+	if pj.format != "" {
+		attrs["document-format"] = pj.format
+	}
+	j, err := s.jobs.Ingest(context.Background(), job.IngestRequest{
+		PrinterSlug:    pj.slug,
+		Protocol:       pj.scheme,
+		ClientAddr:     pj.client,
+		DeclaredFormat: pj.format,
+		Attributes:     attrs,
+		Body:           io.MultiReader(file, errorReader{errAbandoned}),
+		Fault:          pj.fault,
+		Number:         pj.number,
+	})
+	if err != nil && !errors.Is(err, job.ErrIncomplete) {
+		s.logger.Error("enregistrement du travail IPP expiré impossible", "slug", pj.slug, "numéro", pj.number, "err", err)
+		return
+	}
+	s.logger.Info("travail IPP créé expiré, enregistré abandonné",
+		"slug", pj.slug,
+		"numéro", pj.number,
+		"job", j.ID,
+		"octets reçus", pj.size)
+}
+
+// errorReader renvoie toujours la même erreur de lecture.
+type errorReader struct{ err error }
+
+func (r errorReader) Read([]byte) (int, error) { return 0, r.err }
 
 // removeOrphanTempFiles supprime les fichiers temporaires d'un processus
 // précédent. Appelée par NewServer, avant toute requête : aucun travail en
@@ -335,8 +388,11 @@ func (s *Server) receive(c *call, closing bool) *goipp.Message {
 	pj.size += cw.n
 	if limit > 0 && cw.n >= limit {
 		// Dépassement de PRINTPIT_MAX_JOB_SIZE : Ingest relit le fichier (max+1
-		// octets) et enregistre le travail tronqué, comme Print-Job.
-		return s.finish(c, pj, nil)
+		// octets) et enregistre le travail tronqué, comme Print-Job. Le reste du
+		// corps est vidé (borné) pour que le refus parvienne au client.
+		resp := s.finish(c, pj, nil)
+		_, _ = io.Copy(io.Discard, io.LimitReader(c.body, drainLimit))
+		return resp
 	}
 	resp := c.newResponse(goipp.StatusOk, "")
 	resp.Job = filterJobAttrs(s.jobAttributes(c, pj.asJob()), []string{"job-id", "job-uri", "job-state", "job-state-reasons"})

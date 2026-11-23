@@ -152,9 +152,39 @@ func TestCreateJobExpires(t *testing.T) {
 	id := createJob(t, e)
 	require.Len(t, tmpFiles(t, e), 1)
 	time.Sleep(120 * time.Millisecond)
+	// Le balayage a lieu à chaque requête : le travail abandonné est enregistré.
 	out := sendDoc(t, e, id, true, "application/pdf", pdfBody)
-	assert.Equal(t, goipp.Code(goipp.StatusErrorNotFound), out.Code)
+	assert.Equal(t, goipp.Code(goipp.StatusErrorNotPossible), out.Code)
 	assert.Empty(t, tmpFiles(t, e))
+	j := onlyJob(t, e)
+	assert.Equal(t, id, strconv.FormatInt(j.Number, 10))
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.Equal(t, int64(0), j.Size)
+	assert.Equal(t, "Travail abandonné : dernier document jamais reçu après 0 octets", j.Reason)
+	assert.Equal(t, "Multi", j.Attributes["job-name"])
+}
+
+func TestCreateJobExpiresKeepsDocuments(t *testing.T) {
+	e := newEnv(t)
+	e.srv.pendingTTL = 50 * time.Millisecond
+	id := createJob(t, e)
+	sendDoc(t, e, id, false, "application/pdf", "AAA")
+	time.Sleep(120 * time.Millisecond)
+	e.srv.sweepPending()
+
+	j := onlyJob(t, e)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.Equal(t, "AAA", rawOf(t, e, j))
+	assert.Equal(t, "Travail abandonné : dernier document jamais reçu après 3 octets", j.Reason)
+	assert.Equal(t, "ipp", j.Protocol)
+	assert.Equal(t, "127.0.0.1", j.ClientAddr)
+	assert.Equal(t, "application/pdf", j.DeclaredFormat)
+	assert.Empty(t, tmpFiles(t, e))
+
+	// Vu en IPP comme un travail interrompu (aborted).
+	_, out := send(t, e.printerURL("bureau"), jobIDReq(goipp.OpGetJobAttributes, id), nil)
+	require.NotNil(t, out)
+	assert.Equal(t, "8", opAttr(out.Job, "job-state"))
 }
 
 func TestRunSweepsExpired(t *testing.T) {
@@ -167,6 +197,7 @@ func TestRunSweepsExpired(t *testing.T) {
 	require.Eventually(t, func() bool { return len(tmpFiles(t, e)) == 0 }, 2*time.Second, 10*time.Millisecond)
 	cancel()
 	<-done
+	assert.Equal(t, job.StatusRejected, onlyJob(t, e).Status)
 }
 
 func TestTempFileRemoved(t *testing.T) {
@@ -410,4 +441,39 @@ func TestGetJobsOrder(t *testing.T) {
 	m.Operation.Add(goipp.MakeAttribute("limit", goipp.TagInteger, goipp.Integer(2)))
 	_, out = send(t, e.printerURL("bureau"), m, nil)
 	assert.Equal(t, []string{"1", id2}, ids(out))
+}
+
+func TestSendDocumentIntermediateTooLargeDrained(t *testing.T) {
+	e := newEnvMax(t, 10)
+	id := createJob(t, e)
+	m := jobIDReq(goipp.OpSendDocument, id)
+	m.Operation.Add(goipp.MakeAttribute("document-format", goipp.TagMimeType, goipp.String("application/octet-stream")))
+	m.Operation.Add(goipp.MakeAttribute("last-document", goipp.TagBoolean, goipp.Boolean(false)))
+	hdr, err := m.EncodeBytes()
+	require.NoError(t, err)
+	big := strings.Repeat("x", 4<<20)
+	conn, err := net.Dial("tcp", strings.TrimPrefix(e.url, "http://"))
+	require.NoError(t, err)
+	defer conn.Close()
+	go func() {
+		_, _ = fmt.Fprintf(conn, "POST /ipp/print/bureau HTTP/1.1\r\nHost: x\r\nContent-Type: application/ipp\r\nContent-Length: %d\r\n\r\n",
+			len(hdr)+len(big))
+		_, _ = conn.Write(hdr)
+		_, _ = conn.Write([]byte(big))
+	}()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	data, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, err)
+	var out goipp.Message
+	require.NoError(t, out.DecodeBytes(data))
+	assert.Equal(t, goipp.Code(goipp.StatusErrorRequestEntity), out.Code)
+	// Le reste du corps a été lu avant la réponse : la connexion reste réutilisable
+	// (sinon net/http la ferme et le client peut recevoir un RST pendant son envoi).
+	assert.False(t, resp.Close, "corps restant vidé avant la réponse")
+	j := onlyJob(t, e)
+	assert.True(t, j.Truncated)
+	assert.Empty(t, tmpFiles(t, e))
 }
