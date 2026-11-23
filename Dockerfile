@@ -32,7 +32,7 @@ COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
 ENV PRINTPIT_DATA=/data
 VOLUME /data
-EXPOSE 8631 9100
+EXPOSE 8631 9100 631 515 161/udp
 HEALTHCHECK CMD ["/printpit", "healthcheck"]
 ENTRYPOINT ["/printpit"]
 LABEL org.opencontainers.image.title="printpit" \

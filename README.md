@@ -7,7 +7,11 @@ taille, contenu brut) dans une interface web ou via une API REST, sans papier ni
 
 Fonctionnalités de cette version :
 
-- imprimantes virtuelles sur le port RAW (JetDirect, TCP 9100 et suivants) ;
+- imprimantes virtuelles sur le port RAW (JetDirect, TCP 9100 et suivants), en IPP/IPPS (port 631,
+  conforme IPP Everywhere) et en LPD (port 515) ;
+- découverte automatique sur le réseau local (mDNS / DNS-SD, AirPrint, Mopria) : les postes Windows,
+  macOS, Linux, iOS et Android voient les imprimantes sans configuration ;
+- agent SNMP en lecture seule (port 161/UDP) pour les outils de supervision et les assistants d'ajout ;
 - détection du langage reçu : PDF, PostScript, PCL, PWG Raster, URF, ZPL, EPL, ESC/POS, texte (sinon binaire) ;
 - interface web temps réel et API REST (attente d'un travail, simulation de pannes) ;
 - imprimantes déclarées dans l'interface, dans un fichier YAML ou par l'API ;
@@ -20,9 +24,11 @@ git clone https://github.com/printpit/printpit.git && cd printpit
 docker compose up -d --build
 ```
 
-L'interface est disponible sur <http://localhost:8631>. Le `compose.yaml` fourni déclare deux
-imprimantes (voir `printpit.example.yaml`) : une Zebra 4×6 sur le port 9100 et un ticket 80 mm sur
-le port 9101.
+L'interface est disponible sur <http://localhost:8631>. Le `compose.yaml` fourni déclare trois
+imprimantes (voir `printpit.example.yaml`) : une Zebra 4×6 sur le port 9100, un ticket 80 mm sur
+le port 9101 et « Bureau A4 » (bureautique couleur recto-verso) en IPP/IPPS et sur le port 9102.
+Les postes du réseau local découvrent « Bureau A4 » d'eux-mêmes (voir [Découverte](#découverte-mdns--dns-sd)
+et la recette pas à pas dans [`docs/recette.md`](docs/recette.md)).
 
 Envoyer une étiquette de test :
 
@@ -88,7 +94,7 @@ Comportement de chaque panne sur le port RAW :
 | `slow` | Retard (`delayMs`) à l'acceptation de la connexion ; avec `once`, seulement pour le prochain vrai travail (une connexion d'état seule ne la consomme pas) |
 | `media-empty`, `door-open`, `paused` | Le travail est reçu mais retenu (statut `held`) ; il est libéré à la levée de la panne ou à son remplacement par une panne qui ne retient pas. L'état est reflété dans les réponses `~HS` / `~HQES` (ZPL) et `DLE EOT` / ASB (ESC/POS) |
 | `reject` | Le travail est enregistré avec le statut `rejected` et la raison de la panne |
-| `http-500` | Sans objet en RAW (effet en IPP, prévu au plan 2) : ignorée, ni effet ni consommation |
+| `http-500` | Sans objet en RAW (en IPP : réponse HTTP 500 sans corps IPP) : ignorée, ni effet ni consommation |
 
 Les requêtes d'état en tête de connexion (`~HS`, `DLE EOT`, `GS a`) reçoivent une réponse mais ne
 sont pas conservées dans les données brutes du travail.
@@ -150,6 +156,19 @@ Tout se règle par variables d'environnement.
 | `PRINTPIT_MAX_JOBS` | `1000` | Nombre maximal de travaux conservés (`0` : sans limite) |
 | `PRINTPIT_MAX_AGE` | `0` | Durée maximale de conservation, ex. `72h` (`0` : désactivé) |
 | `PRINTPIT_MAX_JOB_SIZE` | `268435456` | Taille maximale d'un travail, en octets (256 Mio) |
+| `PRINTPIT_IPP_ADDR` | `:631` | Adresse IPP et IPPS (même port, TLS détecté au premier octet) |
+| `PRINTPIT_LPD_ADDR` | `:515` | Adresse LPD (RFC 1179) |
+| `PRINTPIT_SNMP_ADDR` | `:161` | Adresse UDP de l'agent SNMP v1/v2c (lecture seule) |
+| `PRINTPIT_SNMP_COMMUNITY` | `public` | Communauté générique (désigne la première imprimante) ; la communauté égale au slug choisit l'imprimante |
+| `PRINTPIT_MDNS` | `true` | Annonces mDNS / DNS-SD |
+| `PRINTPIT_MDNS_IFACE` | _(vide)_ | Interface des annonces (vide : toutes les interfaces multicast) |
+| `PRINTPIT_MDNS_HOST` | `printpit` | Nom d'hôte mDNS dédié, annoncé en `<nom>.local` |
+| `PRINTPIT_HOSTNAME` | _(vide)_ | Hôte des URI quand la requête n'en fournit pas (vide : nom d'hôte du système) |
+| `PRINTPIT_TLS_CERT`, `PRINTPIT_TLS_KEY` | _(vides)_ | Certificat et clé PEM pour IPPS (vides : certificat auto-signé dans `<DATA>/tls/`) |
+
+Une adresse définie **vide** (ex. `PRINTPIT_LPD_ADDR=`) désactive le service. Un service qui ne peut
+pas écouter (port déjà pris) est signalé dans les logs et dans `/api/v1/services`, sans arrêter
+Printpit.
 
 ## Ports
 
@@ -157,14 +176,109 @@ Tout se règle par variables d'environnement.
 | --- | --- |
 | 8631 | IHM web et API REST |
 | 9100 et suivants | Un port RAW (JetDirect) par imprimante, entre 1024 et 65535 |
+| 631 | IPP et IPPS (TLS), toutes imprimantes : `ipp://<hôte>:631/ipp/print/<slug>` |
+| 515 | LPD : file d'attente = slug (`lpr -H <hôte> -P <slug>`) |
+| 161/UDP | SNMP v1/v2c en lecture seule |
+| 5353/UDP | mDNS (multicast 224.0.0.251 et ff02::fb) |
 
 ### Ports inférieurs à 1024
 
 L'image s'exécute en utilisateur non-root (65532). Le binaire porte la capacité
 `cap_net_bind_service`, ce qui lui permet d'écouter sur un port privilégié, par exemple
-`PRINTPIT_UI_ADDR=:631`. Si votre moteur d'images perd cet attribut étendu et que l'écoute échoue,
-exécutez le conteneur en root (`user: "0:0"` dans le compose). Les ports RAW des imprimantes
-restent limités à 1024-65535.
+IPP (631), LPD (515) et SNMP (161). Si votre moteur d'images perd cet attribut étendu et que
+l'écoute échoue (service en erreur dans `/api/v1/services`), exécutez le conteneur en root
+(`user: "0:0"` dans le compose). Les ports RAW des imprimantes restent limités à 1024-65535.
+
+## Protocoles réseau
+
+Chaque imprimante active indépendamment RAW, IPP et LPD (champs `raw`, `ipp`, `lpd` dans l'API et
+l'IHM) ; `mdns` règle son annonce. Tous les travaux passent par le même traitement (taille maximale,
+détection du langage, pannes) et indiquent leur protocole (`raw`, `ipp`, `ipps`, `lpd`) ; la liste
+des travaux se filtre par `protocol`.
+
+```sh
+# État des services réseau
+curl -s http://localhost:8631/api/v1/services
+# {"ipp":{"enabled":true,"listening":true,"addr":"[::]:631"},
+#  "lpd":{"enabled":true,"listening":true,"addr":"[::]:515"},
+#  "mdns":{"enabled":true,"listening":true},
+#  "snmp":{"enabled":true,"listening":true,"addr":"[::]:161"}}
+
+# Vérifier qu'un service écoute (ex. dans un script de test)
+curl -s http://localhost:8631/api/v1/services | jq -e '.ipp.listening'
+
+# Imprimer un PDF en IPP (CUPS) puis le retrouver
+ipptool -tf doc.pdf ipp://<hôte>:631/ipp/print/bureau print-job.test
+curl -s "http://localhost:8631/api/v1/jobs?printer=bureau&protocol=ipp"
+
+# LPD et SNMP
+lpr -H <hôte> -P bureau doc.pdf
+snmpwalk -v2c -c bureau <hôte> 1.3.6.1.2.1.25.3.2.1.3
+```
+
+### IPP et IPPS
+
+IPP et IPPS partagent le port 631 : une connexion qui commence par une poignée de main TLS est
+servie en IPPS, les autres en IPP clair. Les URI annoncées sont `ipp://<hôte>:631/ipp/print/<slug>`
+et `ipps://…` avec le même chemin. Opérations prises en charge : Print-Job, Validate-Job,
+Create-Job, Send-Document, Close-Job, Cancel-Job, Cancel-My-Jobs, Get-Job-Attributes, Get-Jobs,
+Get-Printer-Attributes, Identify-Printer. L'icône annoncée (`printer-icons`) est servie par l'IHM
+sur `/icons/printer-128.png`, accessible sans authentification.
+
+**Certificat** : sans `PRINTPIT_TLS_CERT` / `PRINTPIT_TLS_KEY`, Printpit génère au premier démarrage
+un certificat auto-signé dans `<DATA>/tls/` (`cert.pem`, `key.pem`, soit `/data/tls/` dans l'image),
+valable pour le nom d'hôte (`<hôte>` et `<hôte>.local`) et `<PRINTPIT_MDNS_HOST>.local`. Il est
+réutilisé ensuite, et régénéré automatiquement s'il lui manque l'un de ces noms (SAN), par exemple
+après un changement de `PRINTPIT_MDNS_HOST`. Pour forcer sa régénération, supprimez le dossier
+`<DATA>/tls/` puis redémarrez :
+
+```sh
+docker run --rm -v printpit_printpit-data:/data alpine rm -rf /data/tls
+docker compose restart printpit
+```
+
+Les clients affichent un avertissement de certificat non approuvé : c'est attendu avec un
+certificat auto-signé. Fournissez vos propres fichiers PEM pour l'éviter.
+
+**Conformité** : `scripts/ipptool` exécute la suite `ipp-everywhere.test` de CUPS dans un
+conteneur jetable (`--network host`) ; le preset `office-a4` la passe sans échec en IPP et en IPPS.
+
+```sh
+scripts/ipptool ipp://127.0.0.1:631/ipp/print/bureau
+scripts/ipptool ipps://127.0.0.1:631/ipp/print/bureau
+scripts/ipptool -f doc.pdf ipp://127.0.0.1:631/ipp/print/bureau print-job.test
+```
+
+Le script récupère dans les sources CUPS de la version installée les documents d'exemple absents
+du paquet Debian, et saute (en le signalant) les tests d'échantillons PWG Raster, distribués à part.
+
+### SNMP
+
+L'agent répond en lecture seule (v1 et v2c) aux OID usuels (system, Host Resources, Printer MIB).
+Printpit n'ayant qu'une adresse IP pour toutes ses imprimantes, **la communauté choisit
+l'imprimante** : communauté = slug (`-c bureau`) ; la communauté générique
+(`PRINTPIT_SNMP_COMMUNITY`, `public` par défaut) désigne la première imprimante par ordre de slug.
+
+## Découverte (mDNS / DNS-SD)
+
+Chaque imprimante dont `mdns` est actif est annoncée en `_ipp._tcp` et `_ipps._tcp` si IPP est
+actif (sous-types `_universal` pour AirPrint et `_print`), `_printer._tcp` si LPD est actif, et
+`_pdl-datastream._tcp` si RAW est actif, avec les enregistrements TXT attendus (`rp`, `pdl`, `URF`,
+`Color`, `Duplex`, `UUID`…). L'annonce est retirée quand l'imprimante est supprimée ou désactivée.
+
+**Réseau hôte obligatoire** : le multicast mDNS ne traverse pas le réseau bridge de Docker ; gardez
+`network_mode: host` (fourni dans le compose). Le mDNS ne traverse pas non plus les routeurs ni la
+plupart des VPN : les postes doivent être sur le même segment réseau.
+
+**Coexistence avec avahi-daemon** : Printpit embarque son propre répondeur mDNS sur le port 5353,
+ouvert avec `SO_REUSEADDR`/`SO_REUSEPORT` ; il cohabite donc avec un `avahi-daemon` (ou
+`mDNSResponder`) de l'hôte. Pour ne pas entrer en concurrence avec le nom de l'hôte, il annonce un
+nom d'hôte dédié, `PRINTPIT_MDNS_HOST` (défaut `printpit`, soit `printpit.local`), qui doit être
+unique sur le réseau : Printpit n'effectue pas de sondage de conflit (RFC 6762 § 8) ; si deux
+instances tournent sur le même réseau, donnez-leur des noms différents. Les requêtes unicast
+adressées au port 5353 sont reçues par un seul des processus qui partagent ce port (comportement du
+noyau) : une telle requête peut donc être traitée par avahi plutôt que par Printpit ; les clients
+courants interrogent en multicast et ne sont pas concernés.
 
 ## Sécurité
 
@@ -183,10 +297,10 @@ et non `localhost`, qui désignerait le conteneur appelant.
 printf '^XA^FDtest^FS^XZ' | nc <ip-de-l-hôte> 9100
 ```
 
-Variante bridge : retirez `network_mode: host`, publiez les ports (`"8631:8631"`, `"9100:9100"`, et à la main ceux des imprimantes créées dans
-l'interface) et
-joignez Printpit par le nom du service sur le réseau commun des stacks ; la découverte automatique
-(mDNS, prévue) n'y fonctionne pas.
+Variante bridge : retirez `network_mode: host`, publiez les ports (`"8631:8631"`, `"631:631"`,
+`"515:515"`, `"161:161/udp"`, `"9100:9100"`, et à la main ceux des imprimantes créées dans
+l'interface) et joignez Printpit par le nom du service sur le réseau commun des stacks ; la
+découverte automatique (mDNS) n'y fonctionne pas.
 
 ## Variantes de l'image
 

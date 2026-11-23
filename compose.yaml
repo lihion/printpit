@@ -4,8 +4,9 @@ services:
     build:
       context: .
       target: latest
-    # Réseau de l'hôte : nécessaire à la découverte mDNS (plus tard) et permet
-    # aux autres stacks Docker d'atteindre les imprimantes via l'IP de l'hôte.
+    # Réseau de l'hôte : obligatoire pour la découverte mDNS (multicast
+    # 224.0.0.251:5353) et permet aux autres stacks Docker d'atteindre les
+    # imprimantes via l'IP de l'hôte.
     network_mode: host
     restart: unless-stopped
     volumes:
@@ -21,15 +22,32 @@ services:
       # PRINTPIT_MAX_JOBS: 1000
       # PRINTPIT_MAX_AGE: 0                   # 0 = pas d'expiration (ex. 72h)
       # PRINTPIT_MAX_JOB_SIZE: 268435456      # octets (256 Mio)
-    # Si l'attribut de capacité (setcap) du binaire est perdu par votre moteur
-    # d'images et que vous voulez un port < 1024 (ex. PRINTPIT_UI_ADDR=":631"),
-    # décommenter pour exécuter en root :
+      # Protocoles réseau (adresse vide = service désactivé) :
+      # PRINTPIT_IPP_ADDR: ":631"             # IPP et IPPS sur le même port
+      # PRINTPIT_LPD_ADDR: ":515"
+      # PRINTPIT_SNMP_ADDR: ":161"            # UDP
+      # PRINTPIT_SNMP_COMMUNITY: public       # communauté générique (sinon communauté = slug)
+      # Découverte mDNS / DNS-SD :
+      # PRINTPIT_MDNS: "true"
+      # PRINTPIT_MDNS_IFACE: ""               # vide = toutes les interfaces multicast
+      # PRINTPIT_MDNS_HOST: printpit          # nom annoncé « printpit.local »
+      # PRINTPIT_HOSTNAME: ""                 # vide = nom d'hôte du système
+      # IPPS : certificat fourni (sinon auto-signé dans /data/tls) :
+      # PRINTPIT_TLS_CERT: /certs/cert.pem
+      # PRINTPIT_TLS_KEY: /certs/key.pem
+    # IPP (631), LPD (515) et SNMP (161) sont des ports < 1024 : le binaire porte
+    # la capacité cap_net_bind_service. Si votre moteur d'images perd cet
+    # attribut (services signalés en erreur dans /api/v1/services), décommenter
+    # pour exécuter en root :
     # user: "0:0"
 
-    # Variante bridge (sans découverte) : retirer `network_mode: host` ci-dessus
-    # et décommenter :
+    # Variante bridge (sans découverte mDNS) : retirer `network_mode: host`
+    # ci-dessus et décommenter :
     # ports:
     #   - "8631:8631"
+    #   - "631:631"
+    #   - "515:515"
+    #   - "161:161/udp"
     #   - "9100:9100"
 
 volumes:

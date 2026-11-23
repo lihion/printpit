@@ -20,6 +20,8 @@ printers:
   - slug: bureau
     name: Bureau A4
     preset: office-a4
+    ipp:
+      enabled: true
     raw:
       enabled: true
       port: 9102
