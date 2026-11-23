@@ -3,6 +3,7 @@ package ipp
 import (
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,6 +65,9 @@ var jobTemplateNames = map[string]bool{
 	"printer-resolution-default": true, "printer-resolution-supported": true,
 	"sides-default": true, "sides-supported": true,
 	"multiple-document-handling-supported": true,
+	"finishings-default": true, "finishings-supported": true, "page-ranges-supported": true,
+	"print-content-optimize-default": true, "print-content-optimize-supported": true,
+	"print-rendering-intent-default": true, "print-rendering-intent-supported": true,
 }
 
 const mediaColDatabaseName = "media-col-database"
@@ -153,6 +157,15 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 
 	// Gabarit de travail.
 	add(intsAttr("copies-default", goipp.TagInteger, 1))
+	add(intsAttr("finishings-default", goipp.TagEnum, finishingsNone))
+	add(intsAttr("finishings-supported", goipp.TagEnum, finishingsNone))
+	boolean("page-ranges-supported", true)
+	add(kw("print-content-optimize-default", "auto"))
+	add(kw("print-content-optimize-supported", "auto", "graphic", "photo", "text", "text-and-graphic"))
+	add(kw("print-rendering-intent-default", "auto"))
+	add(kw("print-rendering-intent-supported", "auto", "perceptual", "relative", "saturation"))
+	add(kw("overrides-supported", "document-number", "pages"))
+	boolean("preferred-attributes-supported", false)
 	add(goipp.MakeAttr("copies-supported", goipp.TagRange, goipp.Range{Lower: 1, Upper: 999}))
 	add(kw("identify-actions-default", "display"))
 	add(kw("identify-actions-supported", "display", "sound"))
@@ -243,6 +256,7 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	}
 	add(strAttr("printer-name", goipp.TagName, []string{p.Slug}))
 	add(strAttr("printer-organization", goipp.TagText, []string{""}))
+	add(strAttr("printer-organizational-unit", goipp.TagText, []string{""}))
 	add(intsAttr("printer-state", goipp.TagEnum, state))
 	add(kw("printer-state-reasons", reasons...))
 	add(intsAttr("printer-up-time", goipp.TagInteger, upTime))
@@ -257,6 +271,10 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 		now = time.Now()
 	}
 	add(goipp.MakeAttr("printer-current-time", goipp.TagDateTime, goipp.Time{Time: now}))
+	// Instant du démarrage, cohérent avec les *-change-time valant 1.
+	started := goipp.Time{Time: now.Add(-time.Duration(upTime-1) * time.Second)}
+	add(goipp.MakeAttr("printer-config-change-date-time", goipp.TagDateTime, started))
+	add(goipp.MakeAttr("printer-state-change-date-time", goipp.TagDateTime, started))
 	add(kw("printer-get-attributes-supported", "document-format"))
 	add(kw("which-jobs-supported", "completed", "not-completed"))
 	boolean("job-ids-supported", true)
@@ -272,6 +290,16 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	boolean("color-supported", p.Color)
 	add(kw("pdf-versions-supported", "adobe-1.3", "adobe-1.4", "adobe-1.5", "adobe-1.6", "adobe-1.7", "iso-32000-1_2008"))
 	// printer-icons est volontairement omis : l'IHM ne sert pas encore d'icône.
+	supplies, descriptions := supplyValues(p)
+	supply := goipp.Attribute{Name: "printer-supply"}
+	for _, v := range supplies {
+		supply.Values.Add(goipp.TagString, goipp.Binary(v)) // octetString
+	}
+	add(supply)
+	add(strAttr("printer-supply-description", goipp.TagText, descriptions))
+	if info.AdminURL != "" {
+		add(strAttr("printer-supply-info-uri", goipp.TagURI, []string{info.AdminURL}))
+	}
 	add(intsAttr("queued-job-count", goipp.TagInteger, info.JobsQueued))
 	add(kw("uri-authentication-supported", slices.Repeat([]string{"none"}, len(info.URIs))...))
 	var sec []string
@@ -284,6 +312,30 @@ func buildAttributes(info PrinterInfo) goipp.Attributes {
 	}
 	add(kw("uri-security-supported", sec...))
 	return attrs
+}
+
+// finishingsNone : valeur « none » de l'énumération finishings.
+const finishingsNone = 3
+
+// supplyValues décrit les consommables (printer-supply, PWG 5100.13) : un
+// toner noir, plus cyan, magenta et jaune pour une imprimante couleur. Les
+// niveaux sont fixes : l'émulateur ne consomme rien.
+func supplyValues(p printer.Printer) (supplies, descriptions []string) {
+	type colorant struct{ name, label string }
+	colorants := []colorant{{"black", "noir"}}
+	if p.Color {
+		colorants = append(colorants, colorant{"cyan", "cyan"}, colorant{"magenta", "magenta"}, colorant{"yellow", "jaune"})
+	}
+	kind, label := "toner", "Toner"
+	if p.Kind != printer.KindDocument {
+		kind, label = "other", "Consommable"
+	}
+	for i, c := range colorants {
+		supplies = append(supplies, "index="+strconv.Itoa(i+1)+";class=supplyThatIsConsumed;type="+kind+
+			";unit=percent;maxcapacity=100;level=80;colorantname="+c.name+";")
+		descriptions = append(descriptions, label+" "+c.label)
+	}
+	return supplies, descriptions
 }
 
 var cmdNames = map[printer.Language]string{

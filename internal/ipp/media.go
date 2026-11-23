@@ -181,7 +181,8 @@ func urfValues(p printer.Printer) []string {
 
 // DocumentFormats liste les types MIME acceptés par l'imprimante.
 func DocumentFormats(p printer.Printer) []string {
-	f := []string{"application/pdf", "image/pwg-raster", "image/urf", "application/octet-stream"}
+	// Socle IPP Everywhere (PWG 5100.14 : JPEG, PWG Raster et PDF) et AirPrint (URF).
+	f := []string{"application/pdf", "image/jpeg", "image/pwg-raster", "image/urf", "application/octet-stream"}
 	extra := map[printer.Language]string{
 		printer.LangPostScript: "application/postscript",
 		printer.LangPCL:        "application/vnd.hp-pcl",

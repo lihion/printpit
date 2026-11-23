@@ -27,7 +27,7 @@ func TestIPPTXTOfficeA4(t *testing.T) {
 		"product=(LaserJet Pro M479fdw)",
 		"note=Salle 2",
 		"adminurl=http://hote:8631/#/printers",
-		"pdl=application/pdf,image/pwg-raster,image/urf,application/octet-stream,application/postscript,application/vnd.hp-pcl,text/plain",
+		"pdl=application/pdf,image/jpeg,image/pwg-raster,image/urf,application/octet-stream,application/postscript,application/vnd.hp-pcl,text/plain",
 		"UUID=11111111-2222-3333-4444-555555555555",
 		"Color=T",
 		"Duplex=T",
