@@ -48,6 +48,7 @@ type env struct {
 	jobs     *job.Service
 	dataDir  string
 	logs     *syncBuffer
+	stop     func() // arrête le serveur et attend la fin des connexions
 }
 
 func newEnv(t *testing.T, maxSize int64) *env {
@@ -86,8 +87,10 @@ func newEnv(t *testing.T, maxSize int64) *env {
 	sctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(sctx, ln); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
-	return &env{addr: ln.Addr().String(), printers: printers, jobs: jobs, dataDir: dataDir, logs: logs}
+	var once sync.Once
+	stop := func() { once.Do(func() { cancel(); <-done }) }
+	t.Cleanup(stop)
+	return &env{addr: ln.Addr().String(), printers: printers, jobs: jobs, dataDir: dataDir, logs: logs, stop: stop}
 }
 
 // client LPD minimal.
@@ -353,15 +356,75 @@ func TestLPDDisconnectMidJob(t *testing.T) {
 	c.send("seulement un début")
 	_ = c.c.Close()
 
-	require.Eventually(t, func() bool {
-		return strings.Contains(e.logs.String(), "déconnexion pendant le fichier de données LPD")
-	}, 5*time.Second, 20*time.Millisecond)
-	js, _, _ := e.jobs.List(context.Background(), job.Filter{})
-	assert.Empty(t, js, "rien n'est ingéré")
+	// Aucun octet perdu : le partiel est enregistré rejeté, avec les attributs du contrôle.
+	js := waitJobs(t, e, 1)
+	assert.Equal(t, job.StatusRejected, js[0].Status)
+	assert.Contains(t, js[0].Reason, "Flux interrompu après 19 octets")
+	assert.Equal(t, "rapport", js[0].Attributes["job-name"])
+	assert.Equal(t, "alice", js[0].Attributes["requesting-user-name"])
+	rc, err := e.jobs.OpenRaw(js[0].ID)
+	require.NoError(t, err)
+	defer rc.Close()
+	got, _ := io.ReadAll(rc)
+	assert.Equal(t, "seulement un début", string(got))
 	require.Eventually(t, func() bool {
 		entries, _ := os.ReadDir(filepath.Join(e.dataDir, "tmp"))
 		return len(entries) == 0
 	}, 5*time.Second, 20*time.Millisecond, "fichier temporaire supprimé")
+}
+
+func TestLPDDisconnectMidJobWithoutControl(t *testing.T) {
+	e := newEnv(t, 64<<20)
+	c := e.dial(t)
+	c.receiveJob("bureau")
+	c.send("\x03100 dfA1\n")
+	require.Equal(t, byte(0), c.reply())
+	c.send("partiel")
+	_ = c.c.Close()
+
+	js := waitJobs(t, e, 1)
+	assert.Equal(t, job.StatusRejected, js[0].Status)
+	assert.Contains(t, js[0].Reason, "Flux interrompu après 7 octets")
+	assert.Equal(t, "dfA1", js[0].Attributes["document-name"])
+}
+
+func TestLPDShutdownMidJob(t *testing.T) {
+	e := newEnv(t, 64<<20)
+	c := e.dial(t)
+	c.receiveJob("bureau")
+	c.file(0x02, "cfA1", []byte(control))
+	c.send("\x03100 dfA1\n")
+	require.Equal(t, byte(0), c.reply())
+	c.send("arrêt en cours")
+	time.Sleep(50 * time.Millisecond)
+	e.stop()
+
+	js := waitJobs(t, e, 1)
+	assert.Equal(t, job.StatusRejected, js[0].Status)
+	assert.Contains(t, js[0].Reason, "Flux interrompu après 15 octets")
+}
+
+func TestLPDRemovesStaleTempFiles(t *testing.T) {
+	dataDir := t.TempDir()
+	dir := filepath.Join(dataDir, "tmp")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "lpd-12"), []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ipp-3"), []byte("x"), 0o600))
+	NewServer(nil, nil, dataDir, 0, 0, slog.New(slog.DiscardHandler))
+	_, err := os.Stat(filepath.Join(dir, "lpd-12"))
+	assert.ErrorIs(t, err, os.ErrNotExist, "fichier LPD orphelin supprimé")
+	_, err = os.Stat(filepath.Join(dir, "ipp-3"))
+	assert.NoError(t, err, "les fichiers IPP ne sont pas concernés")
+}
+
+func TestLPDTempDirPrivate(t *testing.T) {
+	e := newEnv(t, 64<<20)
+	c := e.dial(t)
+	c.receiveJob("bureau")
+	assert.Equal(t, byte(0), c.file(0x03, "dfA1", []byte("x")))
+	info, err := os.Stat(filepath.Join(e.dataDir, "tmp"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 }
 
 func TestLPDBadTrailer(t *testing.T) {

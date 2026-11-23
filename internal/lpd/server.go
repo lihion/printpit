@@ -56,7 +56,7 @@ func NewServer(printers *printer.Service, jobs *job.Service, dataDir string, max
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{
+	s := &Server{
 		printers: printers,
 		jobs:     jobs,
 		dataDir:  dataDir,
@@ -64,6 +64,28 @@ func NewServer(printers *printer.Service, jobs *job.Service, dataDir string, max
 		idle:     idle,
 		logger:   logger,
 		conns:    map[net.Conn]struct{}{},
+	}
+	if dataDir != "" {
+		s.removeOrphanTempFiles()
+	}
+	return s
+}
+
+// tmpDir est le dossier des fichiers de données en cours de réception.
+func (s *Server) tmpDir() string { return filepath.Join(s.dataDir, "tmp") }
+
+// removeOrphanTempFiles supprime les fichiers temporaires LPD d'un processus
+// précédent. Appelée par NewServer, avant toute connexion : aucun fichier
+// vivant n'existe encore.
+func (s *Server) removeOrphanTempFiles() {
+	stale, err := filepath.Glob(filepath.Join(s.tmpDir(), "lpd-*"))
+	if err != nil {
+		return
+	}
+	for _, p := range stale {
+		if err := os.Remove(p); err == nil {
+			s.logger.Info("fichier temporaire LPD orphelin supprimé", "chemin", p)
+		}
 	}
 }
 
@@ -187,11 +209,18 @@ type controlFile struct {
 }
 
 type dataFile struct {
-	path   string
-	name   string // nom annoncé par le client (dfA…)
-	number int64
-	size   int64
+	path    string
+	name    string // nom annoncé par le client (dfA…)
+	number  int64
+	size    int64
+	readErr error // coupure du flux pendant la réception (nil = fichier complet)
 }
+
+// errReader termine un corps partiel par l'erreur de lecture d'origine, pour
+// qu'Ingest enregistre le travail rejeté (job.ErrIncomplete) avec les octets reçus.
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
 func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	r := bufio.NewReader(idleReader{conn: conn, srv: s})
@@ -404,8 +433,8 @@ func (c *session) receiveData(ctx context.Context, size int64, name string) bool
 		c.reply(nak)
 		return false
 	}
-	dir := filepath.Join(c.s.dataDir, "tmp")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dir := c.s.tmpDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		c.s.logger.Error("création du dossier temporaire LPD impossible", "chemin", dir, "err", err)
 		c.reply(nak)
 		return false
@@ -422,8 +451,17 @@ func (c *session) receiveData(ctx context.Context, size int64, name string) bool
 	overflow := false
 	if size > 0 {
 		got, err = io.CopyN(f, c.r, size)
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF // fichier plus court que la taille annoncée
+		}
 		if err == nil {
-			err = c.readTrailer()
+			if terr := c.readTrailer(); errors.Is(terr, errBadTrailer) {
+				err = terr
+			} else if terr != nil {
+				// Toutes les données annoncées sont arrivées : seul le terminateur manque.
+				c.s.logger.Warn("terminateur LPD manquant après un fichier de données complet",
+					"slug", c.p.Slug, "client", c.addr, "err", terr)
+			}
 		}
 	} else {
 		// Taille 0 : flux jusqu'à la fermeture. Un octet de plus que le maximum
@@ -435,20 +473,28 @@ func (c *session) receiveData(ctx context.Context, size int64, name string) bool
 		got, err = io.Copy(f, src)
 		overflow = c.s.maxSize > 0 && got > c.s.maxSize
 	}
-	if cerr := f.Close(); err == nil && cerr != nil {
-		err = cerr
+	if cerr := f.Close(); cerr != nil {
+		// Erreur disque : rien de fiable à ingérer.
+		_ = os.Remove(path)
+		c.s.logger.Error("écriture du fichier temporaire LPD impossible", "chemin", path, "err", cerr)
+		c.reply(nak)
+		return false
+	}
+	if errors.Is(err, errBadTrailer) {
+		// Abandon volontaire du client (RFC 1179) : rien n'est ingéré.
+		_ = os.Remove(path)
+		c.s.logger.Warn("fichier de données LPD abandonné par le client (terminateur non nul), rien n'est ingéré",
+			"slug", c.p.Slug, "client", c.addr, "reçus", got)
+		c.reply(nak)
+		return false
 	}
 	if err != nil {
-		// Suppression avant la journalisation : le journal signale un état final.
-		_ = os.Remove(path)
-		if errors.Is(err, errBadTrailer) {
-			c.s.logger.Warn("fichier de données LPD abandonné par le client (terminateur non nul), rien n'est ingéré",
-				"slug", c.p.Slug, "client", c.addr, "reçus", got)
-			c.reply(nak)
-			return false
-		}
-		c.s.logger.Warn("déconnexion pendant le fichier de données LPD, travail abandonné",
+		// Coupure, délai d'inactivité ou arrêt du serveur : les octets reçus sont
+		// ingérés, travail rejeté (attributs du contrôle s'il est déjà arrivé).
+		c.s.logger.Warn("déconnexion pendant le fichier de données LPD, partiel enregistré rejeté",
 			"slug", c.p.Slug, "client", c.addr, "reçus", got, "attendus", size, "err", err)
+		c.pending = append(c.pending, &dataFile{path: path, name: name, number: number, size: got, readErr: err})
+		c.flush(ctx)
 		return false
 	}
 	df := &dataFile{path: path, name: name, number: number, size: got}
@@ -495,6 +541,10 @@ func (c *session) ingest(ctx context.Context, df *dataFile) bool {
 	}
 	defer f.Close()
 
+	var body io.Reader = f
+	if df.readErr != nil {
+		body = io.MultiReader(f, errReader{df.readErr})
+	}
 	attrs := map[string]string{}
 	if c.control != nil {
 		for k, v := range c.control.attrs {
@@ -513,7 +563,7 @@ func (c *session) ingest(ctx context.Context, df *dataFile) bool {
 		Protocol:    "lpd",
 		ClientAddr:  c.addr,
 		Attributes:  attrs,
-		Body:        f,
+		Body:        body,
 		Fault:       c.fault,
 		Number:      df.number,
 	})

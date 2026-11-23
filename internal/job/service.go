@@ -43,6 +43,13 @@ var ErrNotCancelable = errors.New("seul un travail retenu peut être annulé")
 // la cause.
 var ErrIncomplete = errors.New("flux du document interrompu")
 
+// AbortError est l'erreur de lecture qu'un protocole place en fin de corps pour
+// signaler un travail abandonné (et non une coupure du flux) : Ingest suit le
+// chemin ErrIncomplete, avec le motif « <Reason> après N octets ».
+type AbortError struct{ Reason string }
+
+func (e *AbortError) Error() string { return e.Reason }
+
 // readRecorder mémorise la première erreur de lecture du corps (hors io.EOF),
 // pour distinguer une coupure du flux d'une erreur de disque.
 type readRecorder struct {
@@ -222,6 +229,9 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 	case readErr != nil:
 		status = StatusRejected
 		reason = fmt.Sprintf("Flux interrompu après %d octets : %v", size, readErr)
+		if ab := (*AbortError)(nil); errors.As(readErr, &ab) {
+			reason = fmt.Sprintf("%s après %d octets", ab.Reason, size)
+		}
 		// Le client parti a pu annuler le contexte : l'enregistrement doit aboutir.
 		ctx = context.WithoutCancel(ctx)
 	case truncated:

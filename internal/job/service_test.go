@@ -557,3 +557,12 @@ func TestCancelReleaseRace(t *testing.T) {
 		assert.Equal(t, 1, updates)
 	}
 }
+
+func TestIngestAbortedJobReason(t *testing.T) {
+	svc, _, _, _ := newService(t, 1<<20)
+	body := &brokenReader{data: []byte("abc"), err: &job.AbortError{Reason: "Travail abandonné : dernier document jamais reçu"}}
+	j, err := svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Protocol: "ipp", Body: body})
+	require.ErrorIs(t, err, job.ErrIncomplete)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.Equal(t, "Travail abandonné : dernier document jamais reçu après 3 octets", j.Reason)
+}
