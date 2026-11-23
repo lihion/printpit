@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"io"
 	"log/slog"
 	"mime"
 	"net"
@@ -121,9 +124,20 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Le décodeur goipp lit exactement le message IPP ; le reste du flux
 	// (le document) est ensuite transmis tel quel, sans mise en mémoire complète.
-	body := bufio.NewReaderSize(r.Body, 32<<10)
+	// L'en-tête IPP est décodé sous plafond (goipp n'en borne pas la taille),
+	// plafond levé ensuite pour le document.
+	hl := &headerLimiter{r: r.Body, left: maxHeaderSize}
+	body := bufio.NewReaderSize(hl, 32<<10)
 	var req goipp.Message
-	if err := req.Decode(body); err != nil {
+	err := req.Decode(body)
+	hl.lift()
+	if err != nil && hl.exceeded {
+		s.logger.Warn("requête IPP refusée : attributs trop volumineux",
+			"client", r.RemoteAddr, "maximum", maxHeaderSize)
+		tooLarge(w, hl.prefix)
+		return
+	}
+	if err != nil {
 		s.logger.Debug("requête IPP illisible", "client", r.RemoteAddr, "err", err)
 		http.Error(w, "message IPP invalide", http.StatusBadRequest)
 		return
@@ -150,6 +164,71 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.logger.Error("encodage de la réponse IPP impossible", "err", err)
 		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/ipp")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	_, _ = w.Write(data)
+}
+
+// maxHeaderSize plafonne l'en-tête IPP (attributs) d'une requête.
+const maxHeaderSize = 1 << 20
+
+// errHeaderTooLarge : l'en-tête IPP dépasse maxHeaderSize.
+var errHeaderTooLarge = errors.New("en-tête IPP trop volumineux")
+
+// headerLimiter plafonne les octets lus tant que l'en-tête IPP est décodé,
+// et retient ses 8 premiers octets (version, code, request-id) pour pouvoir
+// répondre en IPP. lift lève le plafond pour la suite (le document).
+type headerLimiter struct {
+	r        io.Reader
+	left     int64
+	lifted   bool
+	exceeded bool
+	prefix   []byte
+}
+
+func (h *headerLimiter) Read(p []byte) (int, error) {
+	if !h.lifted {
+		if h.left <= 0 {
+			h.exceeded = true
+			return 0, errHeaderTooLarge
+		}
+		if int64(len(p)) > h.left {
+			p = p[:h.left]
+		}
+	}
+	n, err := h.r.Read(p)
+	if !h.lifted {
+		h.left -= int64(n)
+		if missing := 8 - len(h.prefix); missing > 0 {
+			h.prefix = append(h.prefix, p[:min(n, missing)]...)
+		}
+	}
+	return n, err
+}
+
+func (h *headerLimiter) lift() { h.lifted = true }
+
+// tooLarge répond client-error-bad-request en IPP (version et request-id
+// repris de la requête), ou HTTP 413 si l'en-tête n'a même pas 8 octets.
+// La connexion est ensuite fermée : le reste du corps n'est pas lu.
+func tooLarge(w http.ResponseWriter, prefix []byte) {
+	w.Header().Set("Connection", "close")
+	if len(prefix) < 8 {
+		http.Error(w, "en-tête IPP trop volumineux", http.StatusRequestEntityTooLarge)
+		return
+	}
+	version := responseVersion(goipp.Version(binary.BigEndian.Uint16(prefix[0:2])))
+	id := binary.BigEndian.Uint32(prefix[4:8])
+	resp := goipp.NewResponse(version, goipp.StatusErrorBadRequest, id)
+	resp.Operation.Add(goipp.MakeAttribute("attributes-charset", goipp.TagCharset, goipp.String("utf-8")))
+	resp.Operation.Add(goipp.MakeAttribute("attributes-natural-language", goipp.TagLanguage, goipp.String("fr")))
+	resp.Operation.Add(goipp.MakeAttribute("status-message", goipp.TagText,
+		goipp.String("attributs de la requête trop volumineux (maximum 1 Mio)")))
+	data, err := resp.EncodeBytes()
+	if err != nil {
+		http.Error(w, "en-tête IPP trop volumineux", http.StatusRequestEntityTooLarge)
 		return
 	}
 	w.Header().Set("Content-Type", "application/ipp")

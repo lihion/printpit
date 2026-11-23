@@ -601,3 +601,37 @@ func TestPrintJobTruncatedBody(t *testing.T) {
 	_ = rc.Close()
 	assert.Equal(t, sent, got)
 }
+
+func TestRequestAttributesTooLarge(t *testing.T) {
+	e := newEnv(t)
+	m := printReq(bureauURI)
+	// 40 valeurs de 30 Kio : plus de 1 Mio d'attributs, refusés sans tout décoder.
+	big := strings.Repeat("a", 30<<10)
+	for i := range 40 {
+		m.Job.Add(goipp.MakeAttribute(fmt.Sprintf("x-%d", i), goipp.TagText, goipp.String(big)))
+	}
+	resp, out := send(t, e.printerURL("bureau"), m, strings.NewReader(pdfBody))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NotNil(t, out)
+	assert.Equal(t, goipp.Code(goipp.StatusErrorBadRequest), out.Code)
+	assert.Equal(t, uint32(42), out.RequestID)
+	_, n, err := e.jobs.List(context.Background(), job.Filter{})
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+
+	// Le serveur reste utilisable.
+	_, out = send(t, e.printerURL("bureau"), printReq(bureauURI), strings.NewReader(pdfBody))
+	require.NotNil(t, out)
+	assert.Equal(t, goipp.Code(goipp.StatusOk), out.Code)
+}
+
+func TestPrintJobLargeDocumentAccepted(t *testing.T) {
+	e := newEnv(t)
+	doc := "%PDF-1.7\n" + strings.Repeat("x", 5<<20)
+	_, out := send(t, e.printerURL("bureau"), printReq(bureauURI), strings.NewReader(doc))
+	require.NotNil(t, out)
+	assert.Equal(t, goipp.Code(goipp.StatusOk), out.Code)
+	j := onlyJob(t, e)
+	assert.Equal(t, int64(len(doc)), j.Size)
+	assert.Equal(t, job.StatusCompleted, j.Status)
+}
