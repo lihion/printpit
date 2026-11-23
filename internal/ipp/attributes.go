@@ -16,7 +16,7 @@ type PrinterInfo struct {
 	Printer      printer.Printer
 	URIs         []string // ipp puis ipps
 	AdminURL     string
-	IconURL      string // printer-icons ; vide = attribut omis
+	IconURL      string   // printer-icons ; vide = attribut omis
 	StateReasons []string // dérivés par le serveur de StateFromFault(Printer.Fault)
 	State        int      // 3 inactive, 4 en cours, 5 arrêtée (idem)
 	JobsQueued   int
@@ -65,10 +65,10 @@ var jobTemplateNames = map[string]bool{
 	"print-quality-default": true, "print-quality-supported": true,
 	"printer-resolution-default": true, "printer-resolution-supported": true,
 	"sides-default": true, "sides-supported": true,
-	"multiple-document-handling-supported": true,
 	"finishings-default": true, "finishings-supported": true, "page-ranges-supported": true,
 	"print-content-optimize-default": true, "print-content-optimize-supported": true,
 	"print-rendering-intent-default": true, "print-rendering-intent-supported": true,
+	"multiple-document-handling-supported": true,
 }
 
 const mediaColDatabaseName = "media-col-database"
