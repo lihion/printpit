@@ -49,6 +49,11 @@ func TestLoadNetworkDefaults(t *testing.T) {
 	assert.Empty(t, c.TLSKey)
 	assert.Equal(t, "public", c.SNMPCommunity)
 	assert.Equal(t, "mon-hote", c.Hostname)
+	assert.Equal(t, "printpit", c.MDNSHost)
+
+	c, err = Load(env(map[string]string{"PRINTPIT_MDNS_HOST": "Imprimantes.local"}))
+	require.NoError(t, err)
+	assert.Equal(t, "imprimantes", c.MDNSHost)
 
 	c, err = Load(env(nil))
 	require.NoError(t, err)

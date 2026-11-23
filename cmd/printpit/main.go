@@ -131,7 +131,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	// Certificat TLS : une erreur (fichiers fournis illisibles) est fatale au démarrage.
 	var tlsCfg *tls.Config
 	if cfg.IPPAddr != "" {
-		if tlsCfg, err = tlsmux.LoadOrCreate(cfg.DataDir, cfg.TLSCert, cfg.TLSKey, cfg.Hostname); err != nil {
+		if tlsCfg, err = tlsmux.LoadOrCreate(cfg.DataDir, cfg.TLSCert, cfg.TLSKey, cfg.Hostname, cfg.MDNSHost+".local"); err != nil {
 			return err
 		}
 	}
@@ -236,9 +236,9 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		if _, p, e := net.SplitHostPort(cfg.UIAddr); e == nil {
 			uiPort = p
 		}
-		adminURL := "http://" + net.JoinHostPort(cfg.Hostname, uiPort)
-		adv := mdns.NewAdvertiser(printers, bus, mdns.NewZeroconfRegistrar(cfg.Hostname, cfg.MDNSIface),
-			mdns.Ports{IPP: ippPort}, adminURL, logger)
+		adminURL := "http://" + net.JoinHostPort(cfg.MDNSHost+".local", uiPort)
+		responder := mdns.NewResponder(cfg.MDNSHost, cfg.MDNSIface, logger)
+		adv := mdns.NewAdvertiser(printers, bus, responder, mdns.Ports{IPP: ippPort}, adminURL, logger)
 		adv.OnStatus = func(listening bool, errMsg string) {
 			svc.Set("mdns", services.Status{Enabled: true, Listening: listening, Error: errMsg})
 		}
@@ -246,7 +246,8 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = adv.Run(runCtx)
+			_ = adv.Run(runCtx) // retire les annonces (goodbye) avant la fermeture du socket
+			_ = responder.Close()
 		}()
 	}
 

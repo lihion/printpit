@@ -26,6 +26,7 @@ type Config struct {
 	SNMPAddr      string // PRINTPIT_SNMP_ADDR (vide = SNMP désactivé)
 	MDNS          bool   // PRINTPIT_MDNS
 	MDNSIface     string // PRINTPIT_MDNS_IFACE (vide = toutes les interfaces multicast)
+	MDNSHost      string // PRINTPIT_MDNS_HOST : nom mDNS « <nom>.local » annoncé (défaut : printpit)
 	Hostname      string // PRINTPIT_HOSTNAME, sans domaine et en minuscules (défaut : os.Hostname())
 	TLSCert       string // PRINTPIT_TLS_CERT (vide = certificat auto-signé)
 	TLSKey        string // PRINTPIT_TLS_KEY
@@ -75,6 +76,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 	c.MDNSIface = getenv("PRINTPIT_MDNS_IFACE")
+	mh, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(orDefault(getenv("PRINTPIT_MDNS_HOST"), "printpit"))), ".")
+	c.MDNSHost = orDefault(mh, "printpit")
 	c.TLSCert = getenv("PRINTPIT_TLS_CERT")
 	c.TLSKey = getenv("PRINTPIT_TLS_KEY")
 	c.SNMPCommunity = orDefault(getenv("PRINTPIT_SNMP_COMMUNITY"), "public")

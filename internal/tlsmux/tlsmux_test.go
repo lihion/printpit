@@ -2,6 +2,7 @@ package tlsmux
 
 import (
 	"crypto/tls"
+	"encoding/pem"
 	"errors"
 	"net"
 	"net/http"
@@ -136,4 +137,16 @@ func TestAcceptErrorsDoNotCloseListener(t *testing.T) {
 
 	// 3 échecs (5+10+20 ms) puis le listener sert toujours.
 	assert.Equal(t, "clair", get(t, "http://"+raw.Addr().String()))
+}
+
+func TestGeneratedCertIncludesExtraNames(t *testing.T) {
+	dir := t.TempDir()
+	_, err := LoadOrCreate(dir, "", "", "hote", "printpit.local")
+	require.NoError(t, err)
+	b, err := os.ReadFile(filepath.Join(dir, "tls", "cert.pem"))
+	require.NoError(t, err)
+	blk, _ := pem.Decode(b)
+	crt, err := parse(blk.Bytes)
+	require.NoError(t, err)
+	assert.Contains(t, crt.DNSNames, "printpit.local")
 }

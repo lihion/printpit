@@ -132,9 +132,11 @@ func instanceNames(ps []printer.Printer) map[string]string {
 	used := map[string]bool{}
 	out := make(map[string]string, len(sorted))
 	for _, p := range sorted {
-		name := p.Name
+		// Un label DNS tient en 63 octets : on tronque avant d'ajouter le suffixe.
+		name := truncateUTF8(p.Name, 63)
 		for n := 2; used[name]; n++ {
-			name = fmt.Sprintf("%s (%d)", p.Name, n)
+			suffix := fmt.Sprintf(" (%d)", n)
+			name = truncateUTF8(p.Name, 63-len(suffix)) + suffix
 		}
 		used[name] = true
 		out[p.Slug] = name

@@ -19,9 +19,10 @@ import (
 
 // LoadOrCreate renvoie la configuration TLS du serveur. Si certFile et keyFile
 // sont fournis, ils sont chargés tels quels ; un seul des deux est une erreur.
+// extraNames s'ajoute aux noms (SAN) d'un certificat généré (ex. nom mDNS).
 // Sinon un certificat auto-signé est créé dans <dataDir>/tls au premier
 // démarrage puis réutilisé.
-func LoadOrCreate(dataDir, certFile, keyFile, hostname string) (*tls.Config, error) {
+func LoadOrCreate(dataDir, certFile, keyFile, hostname string, extraNames ...string) (*tls.Config, error) {
 	if (certFile == "") != (keyFile == "") {
 		return nil, errors.New("PRINTPIT_TLS_CERT et PRINTPIT_TLS_KEY doivent être fournis ensemble")
 	}
@@ -32,7 +33,7 @@ func LoadOrCreate(dataDir, certFile, keyFile, hostname string) (*tls.Config, err
 		_, errC := os.Stat(certFile)
 		_, errK := os.Stat(keyFile)
 		if errC != nil || errK != nil {
-			if err := generate(dir, certFile, keyFile, hostname); err != nil {
+			if err := generate(dir, certFile, keyFile, hostname, extraNames); err != nil {
 				return nil, fmt.Errorf("génération du certificat TLS : %w", err)
 			}
 		}
@@ -44,7 +45,7 @@ func LoadOrCreate(dataDir, certFile, keyFile, hostname string) (*tls.Config, err
 	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
 }
 
-func generate(dir, certFile, keyFile, hostname string) error {
+func generate(dir, certFile, keyFile, hostname string, extraNames []string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -59,6 +60,11 @@ func generate(dir, certFile, keyFile, hostname string) error {
 	names := []string{"localhost"}
 	if hostname != "" {
 		names = append(names, hostname, hostname+".local")
+	}
+	for _, n := range extraNames {
+		if n != "" {
+			names = append(names, n)
+		}
 	}
 	ips := []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
 	if addrs, err := net.InterfaceAddrs(); err == nil {
