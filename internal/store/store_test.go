@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -364,4 +366,54 @@ func TestUpdateJobKeepsNumber(t *testing.T) {
 	got, err := s.GetJobByNumber(ctx, 5)
 	require.NoError(t, err)
 	require.Equal(t, job.StatusHeld, got.Status)
+}
+
+// failAfter rend data puis l'erreur err.
+type failAfter struct {
+	data string
+	err  error
+}
+
+func (f *failAfter) Read(p []byte) (int, error) {
+	if f.data == "" {
+		return 0, f.err
+	}
+	n := copy(p, f.data)
+	f.data = f.data[n:]
+	return n, nil
+}
+
+func TestWriteRawReadErrorKeepsPartial(t *testing.T) {
+	s := newStore(t)
+	cause := errors.New("coupure")
+	size, _, err := s.WriteRaw("J1", &failAfter{data: "abc", err: cause}, 100)
+	require.ErrorIs(t, err, cause)
+	require.Equal(t, int64(3), size)
+	rc, err := s.OpenRaw("J1")
+	require.NoError(t, err)
+	data, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	require.Equal(t, "abc", string(data))
+	require.NoError(t, s.RemoveRaw("J1"))
+	_, err = s.OpenRaw("J1")
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestUpdateJobIfStatus(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	j := newJob("J1", "p", time.Now())
+	j.Status = job.StatusHeld
+	require.NoError(t, s.InsertJob(ctx, j))
+	j.Status = job.StatusCanceled
+	applied, err := s.UpdateJobIfStatus(ctx, j, job.StatusHeld)
+	require.NoError(t, err)
+	require.True(t, applied)
+	j.Status = job.StatusCompleted
+	applied, err = s.UpdateJobIfStatus(ctx, j, job.StatusHeld)
+	require.NoError(t, err)
+	require.False(t, applied)
+	got, err := s.GetJob(ctx, "J1")
+	require.NoError(t, err)
+	require.Equal(t, job.StatusCanceled, got.Status)
 }

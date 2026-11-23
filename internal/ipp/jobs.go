@@ -2,6 +2,7 @@ package ipp
 
 import (
 	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"strconv"
@@ -98,18 +99,19 @@ func (s *Server) printJob(c *call) *goipp.Message {
 		return c.newResponse(goipp.StatusErrorInternal, "")
 	}
 
-	var doc io.Reader = c.body
+	// L'erreur de lecture du corps HTTP est mémorisée pour savoir quelle couche
+	// a échoué : corps HTTP (coupure, troncature) ou décompression gzip.
+	httpBody := &errRecorder{r: c.body}
+	var doc io.Reader = httpBody
 	if comp == "gzip" {
-		gz, err := gzip.NewReader(c.body)
-		if err != nil {
-			return c.newResponse(goipp.StatusErrorCompressionError, "flux gzip invalide")
-		}
+		gz := &lazyGzip{src: httpBody}
 		defer gz.Close()
 		doc = gz
 	}
 
 	declared := firstValue(c.req.Operation, "document-format")
-	j, err := s.jobs.Ingest(c.r.Context(), job.IngestRequest{
+	// Contexte détaché : les octets reçus sont conservés même si le client part.
+	j, err := s.jobs.Ingest(context.WithoutCancel(c.r.Context()), job.IngestRequest{
 		PrinterSlug:    c.p.Slug,
 		Protocol:       c.scheme,
 		ClientAddr:     c.client,
@@ -118,6 +120,19 @@ func (s *Server) printJob(c *call) *goipp.Message {
 		Body:           doc,
 		Fault:          f,
 	})
+	if errors.Is(err, job.ErrIncomplete) && j.ID != "" {
+		s.logger.Warn("travail IPP incomplet, enregistré rejeté",
+			"slug", c.p.Slug,
+			"numéro", j.Number,
+			"taille", j.Size,
+			"client", c.client,
+			"err", err)
+		if httpBody.err == nil {
+			// Le corps HTTP est complet : c'est la décompression qui a échoué.
+			return c.newResponse(goipp.StatusErrorCompressionError, j.Reason)
+		}
+		return c.newResponse(goipp.StatusErrorBadRequest, j.Reason)
+	}
 	if err != nil {
 		s.logger.Error("enregistrement du travail IPP impossible", "slug", c.p.Slug, "client", c.client, "err", err)
 		return c.newResponse(goipp.StatusErrorInternal, "erreur interne")
@@ -140,6 +155,45 @@ func (s *Server) printJob(c *call) *goipp.Message {
 	resp := c.newResponse(goipp.StatusOk, "")
 	resp.Job = filterJobAttrs(s.jobAttributes(c, j), []string{"job-id", "job-uri", "job-state", "job-state-reasons"})
 	return resp
+}
+
+// errRecorder mémorise la première erreur de lecture (hors io.EOF).
+type errRecorder struct {
+	r   io.Reader
+	err error
+}
+
+func (e *errRecorder) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && err != io.EOF && e.err == nil {
+		e.err = err
+	}
+	return n, err
+}
+
+// lazyGzip décompresse à la première lecture : une erreur d'en-tête passe
+// alors par Ingest comme toute erreur de flux (travail enregistré rejeté).
+type lazyGzip struct {
+	src io.Reader
+	zr  *gzip.Reader
+}
+
+func (l *lazyGzip) Read(p []byte) (int, error) {
+	if l.zr == nil {
+		zr, err := gzip.NewReader(l.src)
+		if err != nil {
+			return 0, err
+		}
+		l.zr = zr
+	}
+	return l.zr.Read(p)
+}
+
+func (l *lazyGzip) Close() error {
+	if l.zr == nil {
+		return nil
+	}
+	return l.zr.Close()
 }
 
 // rejectStatus traduit le IPPStatus d'une panne reject ; absent ou inconnu → server-error-busy.

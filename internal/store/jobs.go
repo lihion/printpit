@@ -25,6 +25,8 @@ func (s *Store) jobDir(id string) (string, error) {
 
 // WriteRaw écrit le flux dans jobs/<id>/raw, au plus max octets (max <= 0 : sans limite).
 // Au-delà, le reste du flux est consommé et jeté, et truncated vaut true.
+// Sur une erreur (lecture ou écriture), size compte les octets déjà écrits et
+// le fichier partiel est conservé ; à l'appelant de le garder ou de le supprimer.
 func (s *Store) WriteRaw(id string, r io.Reader, max int64) (size int64, truncated bool, err error) {
 	dir, err := s.jobDir(id)
 	if err != nil {
@@ -48,11 +50,11 @@ func (s *Store) WriteRaw(id string, r io.Reader, max int64) (size int64, truncat
 	}
 	if max > 0 {
 		extra, err := io.Copy(io.Discard, r)
+		truncated = extra > 0
 		if err != nil {
 			_ = f.Close()
-			return size, false, err
+			return size, truncated, err
 		}
-		truncated = extra > 0
 	}
 	if err := f.Close(); err != nil {
 		return size, truncated, err
@@ -152,6 +154,36 @@ func (s *Store) UpdateJob(ctx context.Context, j job.Job) error {
 		return fmt.Errorf("travail %q : %w", j.ID, ErrNotFound)
 	}
 	return nil
+}
+
+// UpdateJobIfStatus remplace un travail seulement s'il est encore au statut
+// from (transition atomique) ; applied indique si la ligne a été modifiée.
+func (s *Store) UpdateJobIfStatus(ctx context.Context, j job.Job, from job.Status) (applied bool, err error) {
+	data, err := json.Marshal(j)
+	if err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE jobs SET printer = ?, status = ?, language = ?, received_at = ?, data = ? WHERE id = ? AND status = ?`,
+		j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data), j.ID, string(from))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// RemoveRaw supprime le blob d'un travail (jobs/<id>) sans toucher à la base :
+// nettoyage d'une réception dont l'enregistrement a échoué.
+func (s *Store) RemoveRaw(id string) error {
+	dir, err := s.jobDir(id)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
 }
 
 // GetJob renvoie le travail ou ErrNotFound.

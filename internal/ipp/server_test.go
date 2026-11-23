@@ -1,12 +1,15 @@
 package ipp
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -522,4 +525,75 @@ func TestFaultScopeOutsideSubmission(t *testing.T) {
 		r.Body.Close()
 	}
 	require.Error(t, err)
+}
+
+func TestPrintJobCorruptGzip(t *testing.T) {
+	e := newEnv(t)
+	doc := make([]byte, 256<<10)
+	_, err := rand.Read(doc)
+	require.NoError(t, err)
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	_, _ = w.Write(doc)
+	require.NoError(t, w.Close())
+	// Flux gzip coupé au milieu : le corps HTTP est complet, la décompression échoue.
+	cut := gz.Bytes()[:gz.Len()/2]
+	m := printReq("ipp://h/ipp/print/bureau")
+	m.Operation.Add(goipp.MakeAttribute("compression", goipp.TagKeyword, goipp.String("gzip")))
+	_, out := send(t, e.printerURL("bureau"), m, bytes.NewReader(cut))
+	require.NotNil(t, out)
+	assert.Equal(t, goipp.Code(goipp.StatusErrorCompressionError), out.Code)
+	j := onlyJob(t, e)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.Greater(t, j.Size, int64(0))
+	assert.Contains(t, j.Reason, "Flux interrompu après")
+	rc, err := e.jobs.OpenRaw(j.ID)
+	require.NoError(t, err)
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	assert.Equal(t, doc[:len(got)], got)
+}
+
+func TestPrintJobTruncatedBody(t *testing.T) {
+	e := newEnv(t)
+	hdr, err := printReq("ipp://h/ipp/print/bureau").EncodeBytes()
+	require.NoError(t, err)
+	sent := []byte(pdfBody)
+	conn, err := net.Dial("tcp", strings.TrimPrefix(e.url, "http://"))
+	require.NoError(t, err)
+	defer conn.Close()
+	// Content-Length annonce 1000 octets de plus que ce qui est envoyé.
+	_, err = fmt.Fprintf(conn, "POST /ipp/print/bureau HTTP/1.1\r\nHost: x\r\nContent-Type: application/ipp\r\nContent-Length: %d\r\n\r\n",
+		len(hdr)+len(sent)+1000)
+	require.NoError(t, err)
+	_, _ = conn.Write(hdr)
+	_, _ = conn.Write(sent)
+	require.NoError(t, conn.(*net.TCPConn).CloseWrite())
+
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err == nil {
+		data, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var out goipp.Message
+		if out.DecodeBytes(data) == nil {
+			assert.Equal(t, goipp.Code(goipp.StatusErrorBadRequest), out.Code)
+		}
+	}
+
+	var j job.Job
+	require.Eventually(t, func() bool {
+		list, n, err := e.jobs.List(context.Background(), job.Filter{})
+		if err != nil || n != 1 {
+			return false
+		}
+		j = list[0]
+		return true
+	}, 2*time.Second, 10*time.Millisecond)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.Contains(t, j.Reason, fmt.Sprintf("%d octets", len(sent)))
+	rc, err := e.jobs.OpenRaw(j.ID)
+	require.NoError(t, err)
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	assert.Equal(t, sent, got)
 }

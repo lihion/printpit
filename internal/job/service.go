@@ -30,10 +30,33 @@ type Store interface {
 	DeleteAllJobs(ctx context.Context) error
 	MaxNumber(ctx context.Context) (int64, error)
 	GetJobByNumber(ctx context.Context, n int64) (Job, error)
+	UpdateJobIfStatus(ctx context.Context, j Job, from Status) (bool, error)
+	RemoveRaw(id string) error
 }
 
 // ErrNotCancelable signale l'annulation d'un travail qui n'est pas retenu.
 var ErrNotCancelable = errors.New("seul un travail retenu peut être annulé")
+
+// ErrIncomplete signale un flux de document interrompu en lecture (client
+// déconnecté, corps tronqué, compression invalide). Ingest enregistre alors
+// tout de même le travail, rejeté, avec les octets reçus ; l'erreur enveloppe
+// la cause.
+var ErrIncomplete = errors.New("flux du document interrompu")
+
+// readRecorder mémorise la première erreur de lecture du corps (hors io.EOF),
+// pour distinguer une coupure du flux d'une erreur de disque.
+type readRecorder struct {
+	r   io.Reader
+	err error
+}
+
+func (rr *readRecorder) Read(p []byte) (int, error) {
+	n, err := rr.r.Read(p)
+	if err != nil && err != io.EOF && rr.err == nil {
+		rr.err = err
+	}
+	return n, err
+}
 
 // PrinterLookup donne accès aux imprimantes et à la levée de leurs pannes.
 type PrinterLookup interface {
@@ -163,33 +186,45 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		return Job{}, fmt.Errorf("génération de l'identifiant : %w", err)
 	}
 
-	size, truncated, err := s.store.WriteRaw(id, req.Body, s.maxSize)
+	body := &readRecorder{r: req.Body}
+	size, truncated, err := s.store.WriteRaw(id, body, s.maxSize)
+	var readErr error
 	if err != nil {
-		return Job{}, err
+		if body.err == nil || !errors.Is(err, body.err) {
+			// Erreur de disque : rien n'est enregistré, le blob partiel est supprimé.
+			return Job{}, s.discardRaw(id, err)
+		}
+		readErr = body.err
 	}
 
 	// Relecture du blob conservé pour la détection.
 	rc, err := s.store.OpenRaw(id)
 	if err != nil {
-		return Job{}, err
+		return Job{}, s.discardRaw(id, err)
 	}
 	defer rc.Close()
 	head, err := io.ReadAll(io.LimitReader(rc, 4096))
 	if err != nil {
-		return Job{}, err
+		return Job{}, s.discardRaw(id, err)
 	}
 	lang := detect.Language(head, req.DeclaredFormat)
 	pages := 0
 	if lang == printer.LangZPL {
 		rest, err := io.ReadAll(rc)
 		if err != nil {
-			return Job{}, err
+			return Job{}, s.discardRaw(id, err)
 		}
 		pages = detect.ZPLLabels(append(head, rest...))
 	}
 
 	status, reason := faultOutcome(req.Fault)
-	if truncated {
+	switch {
+	case readErr != nil:
+		status = StatusRejected
+		reason = fmt.Sprintf("Flux interrompu après %d octets : %v", size, readErr)
+		// Le client parti a pu annuler le contexte : l'enregistrement doit aboutir.
+		ctx = context.WithoutCancel(ctx)
+	case truncated:
 		status = StatusRejected
 		reason = fmt.Sprintf("Travail trop volumineux (> %d octets), contenu tronqué", s.maxSize)
 	}
@@ -217,9 +252,12 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 	}
 
 	if err := s.store.InsertJob(ctx, j); err != nil {
-		return Job{}, err
+		return Job{}, s.discardRaw(id, err)
 	}
 	s.bus.Publish(events.Event{Type: events.JobCreated, Data: j})
+	if readErr != nil {
+		return j, fmt.Errorf("%w : %w", ErrIncomplete, readErr)
+	}
 
 	// La panne a pu être levée pendant la lecture du corps, avant l'insertion :
 	// ReleaseHeld n'aurait alors rien trouvé. On revérifie et on libère (idempotent).
@@ -232,6 +270,14 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		}
 	}
 	return j, nil
+}
+
+// discardRaw supprime le blob d'un travail non enregistré et renvoie cause.
+func (s *Service) discardRaw(id string, cause error) error {
+	if err := s.store.RemoveRaw(id); err != nil {
+		slog.Default().Error("suppression du blob orphelin impossible", "job", id, "err", err)
+	}
+	return cause
 }
 
 // stillHolding indique si l'imprimante a encore une panne qui retient les travaux.
@@ -259,9 +305,14 @@ func (s *Service) ReleaseHeld(ctx context.Context, printerSlug string) error {
 		j.Status = StatusCompleted
 		j.Reason = ""
 		j.CompletedAt = &done
-		if err := s.store.UpdateJob(ctx, j); err != nil {
+		// Transition conditionnelle : un Cancel concurrent a pu passer avant.
+		applied, err := s.store.UpdateJobIfStatus(ctx, j, StatusHeld)
+		if err != nil {
 			// On continue : un travail en échec ne doit pas bloquer les autres.
 			errs = append(errs, fmt.Errorf("travail %s : %w", j.ID, err))
+			continue
+		}
+		if !applied {
 			continue
 		}
 		s.bus.Publish(events.Event{Type: events.JobUpdated, Data: j})
@@ -346,8 +397,13 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 	j.Status = StatusCanceled
 	j.Reason = "Annulé par l'utilisateur"
 	j.CompletedAt = &done
-	if err := s.store.UpdateJob(ctx, j); err != nil {
+	// Transition conditionnelle : si ReleaseHeld l'a libéré entre-temps, échec.
+	applied, err := s.store.UpdateJobIfStatus(ctx, j, StatusHeld)
+	if err != nil {
 		return err
+	}
+	if !applied {
+		return fmt.Errorf("travail %s : %w", id, ErrNotCancelable)
 	}
 	s.bus.Publish(events.Event{Type: events.JobUpdated, Data: j})
 	return nil
