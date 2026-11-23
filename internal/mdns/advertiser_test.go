@@ -258,3 +258,34 @@ func TestAdvertiserRunShutsDownOnCancel(t *testing.T) {
 	require.NoError(t, <-done)
 	require.Empty(t, reg.active())
 }
+
+// statusReg est un faux Registrar qui expose l'état de son socket.
+type statusReg struct {
+	fakeReg
+	listening bool
+	err       string
+}
+
+func (r *statusReg) Status() (bool, string) { return r.listening, r.err }
+
+func TestAdvertiserStatusFollowsSocket(t *testing.T) {
+	a, _, _ := setup(t, Ports{})
+	reg := &statusReg{}
+	a.reg = reg
+	var gotListening bool
+	var gotErr string
+	a.OnStatus = func(l bool, e string) { gotListening, gotErr = l, e }
+
+	a.reconcile() // rien à annoncer : socket jamais ouvert
+	require.False(t, gotListening)
+	require.Empty(t, gotErr)
+
+	reg.listening = true
+	a.reconcile()
+	require.True(t, gotListening)
+
+	reg.listening, reg.err = false, "lecture mDNS : boum"
+	a.reconcile()
+	require.False(t, gotListening)
+	require.Equal(t, "lecture mDNS : boum", gotErr)
+}

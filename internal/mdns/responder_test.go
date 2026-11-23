@@ -251,3 +251,37 @@ func TestServeLegacyUnicast(t *testing.T) {
 		}
 	}
 }
+
+func TestMessagesCompressed(t *testing.T) {
+	r := testResponder()
+	in := add(r, "Bureau A4", "_ipp._tcp,_universal", 631)
+	resp, _ := r.respond(query("_ipp._tcp.local.", dns.TypePTR), false, 0)
+	for _, m := range append(fitMessages(resp, maxMessage), fitMessages(r.announceMsg(in, 0), maxMessage)...) {
+		require.True(t, m.Compress, "compression des noms DNS")
+	}
+}
+
+// failingConn renvoie une erreur de lecture qui n'est pas une fermeture.
+type failingConn struct{ net.PacketConn }
+
+func (failingConn) ReadFrom([]byte) (int, net.Addr, error) {
+	return 0, nil, fmt.Errorf("lecture impossible")
+}
+
+func TestServeFailureReported(t *testing.T) {
+	r := testResponder()
+	var got error
+	r.OnFailure = func(err error) { got = err }
+	r.serve(failingConn{}, nil)
+	require.ErrorContains(t, got, "lecture impossible")
+	listening, msg := r.Status()
+	require.False(t, listening)
+	require.Contains(t, msg, "lecture impossible")
+}
+
+func TestStatusNotListeningBeforeOpen(t *testing.T) {
+	r := testResponder()
+	listening, msg := r.Status()
+	require.False(t, listening, "socket pas encore ouvert")
+	require.Empty(t, msg)
+}

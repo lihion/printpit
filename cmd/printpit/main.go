@@ -285,6 +285,9 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		adv.OnStatus = func(listening bool, errMsg string) {
 			svc.Set("mdns", services.Status{Enabled: true, Listening: listening, Error: errMsg})
 		}
+		responder.OnFailure = func(err error) {
+			svc.Set("mdns", services.Status{Enabled: true, Error: err.Error()})
+		}
 		svc.Set("mdns", services.Status{Enabled: true})
 		wg.Add(1)
 		go func() {

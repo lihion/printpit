@@ -2,6 +2,7 @@ package mdns
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -92,6 +93,10 @@ type Responder struct {
 	onSend  func(msg *dns.Msg, ifIndex int)
 	hostKey string
 
+	// OnFailure (optionnel) est appelé quand la lecture du socket échoue
+	// (hors fermeture) : le répondeur ne répond plus aux requêtes.
+	OnFailure func(err error)
+
 	mu        sync.Mutex
 	instances map[string]*instance
 
@@ -102,6 +107,18 @@ type Responder struct {
 	ifaces  []net.Interface
 	wg      sync.WaitGroup
 	closed  bool
+	failure error // erreur de lecture qui a arrêté serve (protégé par startMu)
+}
+
+// Status donne l'état réel du socket : à l'écoute une fois ouvert et tant que
+// la lecture n'a pas échoué ; errMsg décrit l'échec de lecture éventuel.
+func (r *Responder) Status() (listening bool, errMsg string) {
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
+	if r.failure != nil {
+		return false, r.failure.Error()
+	}
+	return r.conn != nil && !r.closed, ""
 }
 
 // NewResponder crée un répondeur annonçant « <host>.local » ; iface vide =
@@ -295,6 +312,7 @@ func (r *Responder) serve(conn net.PacketConn, pc *ipv4.PacketConn) {
 			n, src, err = conn.ReadFrom(buf)
 		}
 		if err != nil {
+			r.readFailed(err)
 			return
 		}
 		var req dns.Msg
@@ -325,15 +343,35 @@ func (r *Responder) serve(conn net.PacketConn, pc *ipv4.PacketConn) {
 	}
 }
 
+// readFailed consigne l'erreur de lecture qui arrête serve, sauf fermeture
+// volontaire (Close), et la signale à OnFailure.
+func (r *Responder) readFailed(err error) {
+	r.startMu.Lock()
+	if r.closed || errors.Is(err, net.ErrClosed) {
+		r.startMu.Unlock()
+		return
+	}
+	r.failure = fmt.Errorf("lecture mDNS : %w", err)
+	failure := r.failure
+	r.startMu.Unlock()
+	r.logger.Error("répondeur mDNS arrêté sur erreur de lecture", "err", err)
+	if r.OnFailure != nil {
+		r.OnFailure(failure)
+	}
+}
+
 // fitMessages découpe une réponse en messages d'au plus limit octets : les
 // additionnels sautent d'abord, puis les réponses sont réparties.
+// Les noms sont compressés (RFC 6762 §18.14), tailles comprises.
 func fitMessages(resp *dns.Msg, limit int) []*dns.Msg {
+	resp.Compress = true
 	if resp.Len() <= limit {
 		return []*dns.Msg{resp}
 	}
 	fresh := func() *dns.Msg {
 		m := new(dns.Msg)
 		m.Id, m.Response, m.Authoritative, m.Question = resp.Id, resp.Response, resp.Authoritative, resp.Question
+		m.Compress = true
 		return m
 	}
 	whole := fresh()

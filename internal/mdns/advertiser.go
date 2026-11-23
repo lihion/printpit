@@ -33,6 +33,12 @@ type Registrar interface {
 	Register(instance, service string, port int, txt []string) (Handle, error)
 }
 
+// StatusReporter (facultatif pour un Registrar) donne l'état réel de son
+// socket : l'annonceur ne se déclare à l'écoute qu'une fois le socket ouvert.
+type StatusReporter interface {
+	Status() (listening bool, errMsg string)
+}
+
 // Ports donne les ports des services partagés ; 0 = service désactivé.
 type Ports struct{ IPP, LPD int }
 
@@ -65,7 +71,8 @@ type Advertiser struct {
 	logger   *slog.Logger
 
 	// OnStatus (optionnel) reçoit l'état du répondeur après chaque réconciliation :
-	// listening vrai quand tout est annoncé, errMsg non vide au dernier échec.
+	// listening vrai quand tout est annoncé et le socket ouvert (StatusReporter),
+	// errMsg non vide au dernier échec.
 	OnStatus func(listening bool, errMsg string)
 
 	mu    sync.Mutex
@@ -221,7 +228,11 @@ func (a *Advertiser) reconcile() {
 		a.state[slug] = st
 	}
 	if a.OnStatus != nil {
-		a.OnStatus(lastErr == "", lastErr)
+		listening, errMsg := lastErr == "", lastErr
+		if sr, ok := a.reg.(StatusReporter); ok && lastErr == "" {
+			listening, errMsg = sr.Status()
+		}
+		a.OnStatus(listening, errMsg)
 	}
 }
 
