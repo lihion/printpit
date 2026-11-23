@@ -18,6 +18,7 @@ import (
 	"github.com/printpit/printpit/internal/events"
 	"github.com/printpit/printpit/internal/job"
 	"github.com/printpit/printpit/internal/printer"
+	"github.com/printpit/printpit/internal/services"
 	"github.com/printpit/printpit/internal/store"
 )
 
@@ -345,4 +346,28 @@ func TestPutPrinterIgnoresListenerField(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	resp, b = e.do(t, "PUT", "/api/v1/printers/z1", string(b))
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(b))
+}
+
+func TestServicesEndpoint(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	resp, body := e.do(t, http.MethodGet, "/api/v1/services", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var got map[string]map[string]any
+	require.NoError(t, json.Unmarshal(body, &got))
+	for _, n := range []string{"ipp", "lpd", "snmp", "mdns"} {
+		require.Contains(t, got, n)
+		assert.Equal(t, false, got[n]["enabled"])
+	}
+
+	reg := services.NewRegistry()
+	reg.Set("ipp", services.Status{Enabled: true, Error: "port pris"})
+	e.deps.Services = reg
+	srv := httptest.NewServer(NewServer(e.deps, nil))
+	defer srv.Close()
+	r, err := http.Get(srv.URL + "/api/v1/services")
+	require.NoError(t, err)
+	defer r.Body.Close()
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+	assert.Equal(t, "port pris", got["ipp"]["error"])
+	assert.Equal(t, true, got["ipp"]["enabled"])
 }

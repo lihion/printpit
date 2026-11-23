@@ -66,7 +66,9 @@ func NewServer(printers *printer.Service, jobs JobService, dataDir string, maxJo
 		pending:    map[int64]*pendingJob{},
 		pendingTTL: defaultPendingTTL,
 	}
-	s.removeOrphanTempFiles()
+	if dataDir != "" {
+		s.removeOrphanTempFiles()
+	}
 	return s
 }
 

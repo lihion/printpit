@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -17,10 +19,13 @@ import (
 	"github.com/printpit/printpit/internal/api"
 	"github.com/printpit/printpit/internal/config"
 	"github.com/printpit/printpit/internal/events"
+	"github.com/printpit/printpit/internal/ipp"
 	"github.com/printpit/printpit/internal/job"
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/raw"
+	"github.com/printpit/printpit/internal/services"
 	"github.com/printpit/printpit/internal/store"
+	"github.com/printpit/printpit/internal/tlsmux"
 	"github.com/printpit/printpit/internal/webui"
 )
 
@@ -122,6 +127,14 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		return err
 	}
 
+	// Certificat TLS : une erreur (fichiers fournis illisibles) est fatale au démarrage.
+	var tlsCfg *tls.Config
+	if cfg.IPPAddr != "" {
+		if tlsCfg, err = tlsmux.LoadOrCreate(cfg.DataDir, cfg.TLSCert, cfg.TLSKey, cfg.Hostname); err != nil {
+			return err
+		}
+	}
+
 	// Le gestionnaire RAW et la purge s'arrêtent avec runCtx.
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
@@ -143,6 +156,12 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		wg.Wait()
 	}()
 
+	// État des services réseau ; LPD, SNMP et mDNS sont branchés par les tâches suivantes.
+	svc := services.NewRegistry()
+	for _, n := range []string{"lpd", "snmp", "mdns"} {
+		svc.Set(n, services.Status{})
+	}
+
 	ln, err := net.Listen("tcp", cfg.UIAddr)
 	if err != nil {
 		return fmt.Errorf("écoute de l'IHM sur %s : %w", cfg.UIAddr, err)
@@ -156,6 +175,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 			Jobs:     jobs,
 			Raw:      rawMgr,
 			Bus:      bus,
+			Services: svc,
 			AuthUser: cfg.UIAuthUser,
 			AuthPass: cfg.UIAuthPass,
 		}, webui.Handler()),
@@ -164,6 +184,43 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
+
+	// Serveur IPP/IPPS sur un port unique ; un échec d'écoute est signalé sans arrêter le reste.
+	var ippSrv *http.Server
+	if cfg.IPPAddr == "" {
+		svc.Set("ipp", services.Status{})
+	} else {
+		adminPort := 0
+		if _, p, e := net.SplitHostPort(cfg.UIAddr); e == nil {
+			adminPort, _ = strconv.Atoi(p)
+		}
+		ippHandler := ipp.NewServer(printers, jobs, cfg.DataDir, cfg.MaxJobSize, cfg.Hostname, adminPort, logger)
+		if ippLn, e := tlsmux.Listen(cfg.IPPAddr, tlsCfg); e != nil {
+			logger.Error("écoute IPP impossible", "adresse", cfg.IPPAddr, "erreur", e)
+			svc.Set("ipp", services.Status{Enabled: true, Addr: cfg.IPPAddr, Error: e.Error()})
+		} else {
+			ippSrv = &http.Server{
+				Handler:           ippHandler.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+				MaxHeaderBytes:    1 << 20,
+				BaseContext:       func(net.Listener) context.Context { return baseCtx },
+			}
+			svc.Set("ipp", services.Status{Enabled: true, Listening: true, Addr: ippLn.Addr().String()})
+			logger.Info("IPP/IPPS à l'écoute", "adresse", ippLn.Addr().String())
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				ippHandler.Run(runCtx)
+			}()
+			go func() {
+				defer wg.Done()
+				if e := ippSrv.Serve(ippLn); !errors.Is(e, http.ErrServerClosed) {
+					logger.Error("serveur IPP arrêté", "erreur", e)
+					svc.Set("ipp", services.Status{Enabled: true, Addr: cfg.IPPAddr, Error: e.Error()})
+				}
+			}()
+		}
+	}
 
 	addr := ln.Addr().String()
 	logger.Info("Printpit démarré",
@@ -195,6 +252,11 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	defer cancelShut()
 	if e := srv.Shutdown(shutCtx); e != nil && firstErr == nil {
 		firstErr = fmt.Errorf("arrêt du serveur HTTP : %w", e)
+	}
+	if ippSrv != nil {
+		if e := ippSrv.Shutdown(shutCtx); e != nil && firstErr == nil {
+			firstErr = fmt.Errorf("arrêt du serveur IPP : %w", e)
+		}
 	}
 	cancelRun()
 	wg.Wait()

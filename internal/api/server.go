@@ -12,6 +12,7 @@ import (
 	"github.com/printpit/printpit/internal/job"
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/raw"
+	"github.com/printpit/printpit/internal/services"
 )
 
 // Deps regroupe les services dont l'API dépend. Raw peut être nil (listener absent).
@@ -20,6 +21,7 @@ type Deps struct {
 	Jobs     *job.Service
 	Raw      *raw.Manager
 	Bus      *events.Bus
+	Services *services.Registry // état des services réseau (nil : tous désactivés)
 	AuthUser string
 	AuthPass string
 	Variant  string // "latest"
@@ -39,6 +41,7 @@ func NewServer(deps Deps, ui http.Handler) http.Handler {
 
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("GET /api/v1/presets", s.presets)
+	mux.HandleFunc("GET /api/v1/services", s.listServices)
 
 	mux.HandleFunc("GET /api/v1/printers", s.listPrinters)
 	mux.HandleFunc("POST /api/v1/printers", s.createPrinter)
