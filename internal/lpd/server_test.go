@@ -358,6 +358,39 @@ func TestLPDDisconnectMidJob(t *testing.T) {
 	}, 5*time.Second, 20*time.Millisecond)
 	js, _, _ := e.jobs.List(context.Background(), job.Filter{})
 	assert.Empty(t, js, "rien n'est ingéré")
+	require.Eventually(t, func() bool {
+		entries, _ := os.ReadDir(filepath.Join(e.dataDir, "tmp"))
+		return len(entries) == 0
+	}, 5*time.Second, 20*time.Millisecond, "fichier temporaire supprimé")
+}
+
+func TestLPDBadTrailer(t *testing.T) {
+	e := newEnv(t, 64<<20)
+	c := e.dial(t)
+	c.receiveJob("bureau")
+	c.file(0x02, "cfA1", []byte(control))
+	c.send("\x035 dfA1\n")
+	require.Equal(t, byte(0), c.reply())
+	c.send("hello")
+	c.send("\x01") // terminateur non nul : abandon du client
+	assert.Equal(t, byte(1), c.reply())
+	js, _, _ := e.jobs.List(context.Background(), job.Filter{})
+	assert.Empty(t, js, "rien n'est ingéré")
 	entries, _ := os.ReadDir(filepath.Join(e.dataDir, "tmp"))
-	assert.Empty(t, entries, "fichier temporaire supprimé")
+	assert.Empty(t, entries)
+	assert.Contains(t, e.logs.String(), "terminateur non nul")
+}
+
+func TestLPDControlResetBetweenFiles(t *testing.T) {
+	e := newEnv(t, 64<<20)
+	c := e.dial(t)
+	c.receiveJob("bureau")
+	c.file(0x02, "cfA1", []byte(control))
+	assert.Equal(t, byte(0), c.file(0x03, "dfA1", []byte("un")))
+	waitJobs(t, e, 1)
+	// Second fichier de données sans nouveau contrôle : pas d'attributs hérités, pas d'ingestion.
+	assert.Equal(t, byte(0), c.file(0x03, "dfB1", []byte("deux")))
+	time.Sleep(100 * time.Millisecond)
+	js, _, _ := e.jobs.List(context.Background(), job.Filter{})
+	assert.Len(t, js, 1)
 }

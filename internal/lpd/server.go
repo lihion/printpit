@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/printpit/printpit/internal/job"
@@ -41,9 +42,13 @@ type Server struct {
 	idle     time.Duration // délai d'inactivité d'une connexion (0 = aucun)
 	logger   *slog.Logger
 
-	mu    sync.Mutex
-	conns map[net.Conn]struct{}
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	stopAt atomic.Int64 // échéance d'arrêt (UnixNano), 0 = serveur en marche
 }
+
+// errBadTrailer : l'octet qui suit un fichier n'est pas nul (abandon du client, RFC 1179).
+var errBadTrailer = errors.New("octet terminateur non nul")
 
 // NewServer crée le serveur. maxSize et idle reprennent la configuration du
 // serveur Raw (PRINTPIT_MAX_JOB_SIZE, PRINTPIT_RAW_IDLE_TIMEOUT).
@@ -75,8 +80,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		}
 		_ = ln.Close()
 		s.mu.Lock()
+		stop := time.Now().Add(shutdownGrace)
+		s.stopAt.Store(stop.UnixNano())
 		for c := range s.conns {
-			_ = c.SetReadDeadline(time.Now().Add(shutdownGrace))
+			_ = c.SetReadDeadline(stop)
 		}
 		s.mu.Unlock()
 	}()
@@ -100,8 +107,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		backoff = 5 * time.Millisecond
 		s.mu.Lock()
 		s.conns[conn] = struct{}{}
-		if ctx.Err() != nil {
-			_ = conn.SetReadDeadline(time.Now().Add(shutdownGrace))
+		if at := s.stopAt.Load(); at != 0 {
+			_ = conn.SetReadDeadline(time.Unix(0, at))
 		}
 		s.mu.Unlock()
 		wg.Add(1)
@@ -118,17 +125,38 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-// idleReader pose une échéance d'inactivité avant chaque lecture.
+// idleReader pose une échéance d'inactivité avant chaque lecture, plafonnée
+// par l'échéance d'arrêt du serveur lorsqu'il s'arrête.
 type idleReader struct {
 	conn net.Conn
-	idle time.Duration
+	srv  *Server
 }
 
 func (r idleReader) Read(p []byte) (int, error) {
-	if r.idle > 0 {
-		_ = r.conn.SetReadDeadline(time.Now().Add(r.idle))
+	var deadline time.Time
+	if r.srv.idle > 0 {
+		deadline = time.Now().Add(r.srv.idle)
+	}
+	if at := r.srv.stopAt.Load(); at != 0 {
+		if stop := time.Unix(0, at); deadline.IsZero() || stop.Before(deadline) {
+			deadline = stop
+		}
+	}
+	if !deadline.IsZero() {
+		_ = r.conn.SetReadDeadline(deadline)
 	}
 	return r.conn.Read(p)
+}
+
+// drain termine proprement après un refus : fin d'écriture (le NAK part avant
+// la fermeture) puis lecture bornée des octets encore envoyés par le client,
+// pour éviter qu'un RST n'efface le NAK.
+func (c *session) drain() {
+	if tc, ok := c.conn.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	_, _ = io.Copy(io.Discard, io.LimitReader(c.conn, 16<<20))
 }
 
 // resetConn ferme la connexion par un RST (SetLinger(0)).
@@ -161,7 +189,7 @@ type dataFile struct {
 }
 
 func (s *Server) handle(ctx context.Context, conn net.Conn) {
-	r := bufio.NewReader(idleReader{conn: conn, idle: s.idle})
+	r := bufio.NewReader(idleReader{conn: conn, srv: s})
 	line, err := r.ReadSlice('\n')
 	if err != nil || len(line) < 2 {
 		return
@@ -295,6 +323,7 @@ func (c *session) receiveJob(ctx context.Context) {
 			c.s.logger.Warn("fichier LPD annoncé trop volumineux, refusé",
 				"slug", c.p.Slug, "taille", size, "maximum", limit, "client", c.addr)
 			c.reply(nak)
+			c.drain()
 			return
 		}
 		if !c.reply(ack) {
@@ -312,10 +341,17 @@ func (c *session) receiveJob(ctx context.Context) {
 	}
 }
 
-// readTrailer lit l'octet nul qui suit un fichier de taille annoncée.
-func (c *session) readTrailer() bool {
-	_, err := c.r.ReadByte()
-	return err == nil
+// readTrailer lit l'octet qui suit un fichier de taille annoncée : 0 attendu,
+// une autre valeur est un abandon du client (errBadTrailer).
+func (c *session) readTrailer() error {
+	b, err := c.r.ReadByte()
+	if err != nil {
+		return err
+	}
+	if b != 0 {
+		return errBadTrailer
+	}
+	return nil
 }
 
 // receiveControl lit le fichier de contrôle puis ingère les données en attente.
@@ -330,9 +366,14 @@ func (c *session) receiveControl(ctx context.Context, size int64) bool {
 		}
 	} else {
 		data = make([]byte, size)
-		if _, err = io.ReadFull(c.r, data); err == nil && !c.readTrailer() {
-			err = io.ErrUnexpectedEOF
+		if _, err = io.ReadFull(c.r, data); err == nil {
+			err = c.readTrailer()
 		}
+	}
+	if errors.Is(err, errBadTrailer) {
+		c.s.logger.Warn("fichier de contrôle LPD abandonné par le client (terminateur non nul)", "slug", c.p.Slug, "client", c.addr)
+		c.reply(nak)
+		return false
 	}
 	if err != nil {
 		c.s.logger.Warn("déconnexion pendant le fichier de contrôle LPD", "slug", c.p.Slug, "client", c.addr, "err", err)
@@ -372,8 +413,8 @@ func (c *session) receiveData(ctx context.Context, size int64) bool {
 	overflow := false
 	if size > 0 {
 		got, err = io.CopyN(f, c.r, size)
-		if err == nil && !c.readTrailer() {
-			err = io.ErrUnexpectedEOF
+		if err == nil {
+			err = c.readTrailer()
 		}
 	} else {
 		// Taille 0 : flux jusqu'à la fermeture. Un octet de plus que le maximum
@@ -389,9 +430,16 @@ func (c *session) receiveData(ctx context.Context, size int64) bool {
 		err = cerr
 	}
 	if err != nil {
+		// Suppression avant la journalisation : le journal signale un état final.
+		_ = os.Remove(path)
+		if errors.Is(err, errBadTrailer) {
+			c.s.logger.Warn("fichier de données LPD abandonné par le client (terminateur non nul), rien n'est ingéré",
+				"slug", c.p.Slug, "client", c.addr, "reçus", got)
+			c.reply(nak)
+			return false
+		}
 		c.s.logger.Warn("déconnexion pendant le fichier de données LPD, travail abandonné",
 			"slug", c.p.Slug, "client", c.addr, "reçus", got, "attendus", size, "err", err)
-		_ = os.Remove(path)
 		return false
 	}
 	df := &dataFile{path: path, number: number, size: got}
@@ -402,6 +450,7 @@ func (c *session) receiveData(ctx context.Context, size int64) bool {
 			c.control = &controlFile{attrs: map[string]string{}}
 		}
 		c.reply(c.flush(ctx))
+		c.drain()
 		return false
 	}
 	c.pending = append(c.pending, df)
@@ -426,6 +475,7 @@ func (c *session) flush(ctx context.Context) byte {
 		}
 	}
 	c.pending = nil
+	c.control = nil // le contrôle ne vaut que pour les données déjà reçues
 	return reply
 }
 
