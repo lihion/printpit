@@ -26,6 +26,7 @@ import (
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/raw"
 	"github.com/printpit/printpit/internal/services"
+	"github.com/printpit/printpit/internal/snmp"
 	"github.com/printpit/printpit/internal/store"
 	"github.com/printpit/printpit/internal/tlsmux"
 	"github.com/printpit/printpit/internal/webui"
@@ -158,9 +159,8 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		wg.Wait()
 	}()
 
-	// État des services réseau ; SNMP est branché par une tâche suivante.
+	// État des services réseau (chaque service renseigne son entrée au démarrage).
 	svc := services.NewRegistry()
-	svc.Set("snmp", services.Status{})
 
 	ln, err := net.Listen("tcp", cfg.UIAddr)
 	if err != nil {
@@ -247,6 +247,26 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 			if e := lpdSrv.Serve(runCtx, lpdLn); e != nil {
 				logger.Error("serveur LPD arrêté", "erreur", e)
 				svc.Set("lpd", services.Status{Enabled: true, Addr: cfg.LPDAddr, Error: e.Error()})
+			}
+		}()
+	}
+
+	// Agent SNMP (v1/v2c, lecture seule) ; un échec d'écoute est signalé sans arrêter le reste.
+	if cfg.SNMPAddr == "" {
+		svc.Set("snmp", services.Status{})
+	} else if snmpConn, e := net.ListenPacket("udp", cfg.SNMPAddr); e != nil {
+		logger.Error("écoute SNMP impossible", "adresse", cfg.SNMPAddr, "erreur", e)
+		svc.Set("snmp", services.Status{Enabled: true, Addr: cfg.SNMPAddr, Error: e.Error()})
+	} else {
+		svc.Set("snmp", services.Status{Enabled: true, Listening: true, Addr: snmpConn.LocalAddr().String()})
+		logger.Info("SNMP à l'écoute", "adresse", snmpConn.LocalAddr().String())
+		agent := snmp.NewAgent(printers, cfg.SNMPCommunity, logger)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if e := agent.Serve(runCtx, snmpConn); e != nil {
+				logger.Error("agent SNMP arrêté", "erreur", e)
+				svc.Set("snmp", services.Status{Enabled: true, Addr: cfg.SNMPAddr, Error: e.Error()})
 			}
 		}()
 	}
