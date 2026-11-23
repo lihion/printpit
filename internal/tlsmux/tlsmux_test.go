@@ -2,10 +2,12 @@ package tlsmux
 
 import (
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -100,4 +102,38 @@ func TestCertSAN(t *testing.T) {
 	assert.Contains(t, x.DNSNames, "printpit.local")
 	assert.Contains(t, x.DNSNames, "localhost")
 	assert.True(t, x.NotAfter.After(time.Now().AddDate(9, 0, 0)))
+}
+
+// flakyListener échoue n fois à l'acceptation puis délègue au vrai listener.
+type flakyListener struct {
+	net.Listener
+	mu    sync.Mutex
+	fails int
+}
+
+func (f *flakyListener) Accept() (net.Conn, error) {
+	f.mu.Lock()
+	if f.fails > 0 {
+		f.fails--
+		f.mu.Unlock()
+		return nil, errors.New("accept: too many open files")
+	}
+	f.mu.Unlock()
+	return f.Listener.Accept()
+}
+
+func TestAcceptErrorsDoNotCloseListener(t *testing.T) {
+	cfg, err := LoadOrCreate(t.TempDir(), "", "", "printpit")
+	require.NoError(t, err)
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	l := wrap(&flakyListener{Listener: raw, fails: 3}, cfg)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("clair"))
+	})}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	// 3 échecs (5+10+20 ms) puis le listener sert toujours.
+	assert.Equal(t, "clair", get(t, "http://"+raw.Addr().String()))
 }

@@ -15,3 +15,11 @@ printers:
     raw:
       enabled: true
       port: 9101
+
+  # Imprimante bureautique A4 couleur recto-verso, IPP/IPPS (port 631) et RAW 9102.
+  - slug: bureau
+    name: Bureau A4
+    preset: office-a4
+    raw:
+      enabled: true
+      port: 9102

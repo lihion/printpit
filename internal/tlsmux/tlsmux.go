@@ -12,6 +12,12 @@ import (
 // peekTimeout borne l'attente du premier octet d'un client.
 const peekTimeout = 5 * time.Second
 
+// Bornes du délai avant nouvel essai après une erreur d'acceptation.
+const (
+	minBackoff = 5 * time.Millisecond
+	maxBackoff = time.Second
+)
+
 // tlsRecordHandshake est le premier octet d'un ClientHello TLS.
 const tlsRecordHandshake = 0x16
 
@@ -36,12 +42,21 @@ func Listen(addr string, cfg *tls.Config) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &listener{Listener: ln, cfg: cfg, out: make(chan net.Conn), done: make(chan struct{})}
-	go l.loop()
-	return l, nil
+	return wrap(ln, cfg), nil
 }
 
+// wrap démarre la boucle d'acceptation sur un listener existant.
+func wrap(ln net.Listener, cfg *tls.Config) *listener {
+	l := &listener{Listener: ln, cfg: cfg, out: make(chan net.Conn), done: make(chan struct{})}
+	go l.loop()
+	return l
+}
+
+// loop accepte les connexions. Toute erreur autre que la fermeture (EMFILE,
+// ECONNABORTED…) est supposée transitoire : nouvel essai après un délai
+// croissant (5 ms à 1 s) plutôt que de fermer le listener.
 func (l *listener) loop() {
+	backoff := minBackoff
 	for {
 		c, err := l.Listener.Accept()
 		if err != nil {
@@ -50,14 +65,19 @@ func (l *listener) loop() {
 				return
 			default:
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				continue
+			if errors.Is(err, net.ErrClosed) {
+				_ = l.Close()
+				return
 			}
-			// Erreur définitive : on ferme pour réveiller Accept.
-			_ = l.Close()
-			return
+			select {
+			case <-time.After(backoff):
+			case <-l.done:
+				return
+			}
+			backoff = min(backoff*2, maxBackoff)
+			continue
 		}
+		backoff = minBackoff
 		go l.classify(c)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/printpit/printpit/internal/events"
 	"github.com/printpit/printpit/internal/ipp"
 	"github.com/printpit/printpit/internal/job"
+	"github.com/printpit/printpit/internal/mdns"
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/raw"
 	"github.com/printpit/printpit/internal/services"
@@ -158,7 +159,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 
 	// État des services réseau ; LPD, SNMP et mDNS sont branchés par les tâches suivantes.
 	svc := services.NewRegistry()
-	for _, n := range []string{"lpd", "snmp", "mdns"} {
+	for _, n := range []string{"lpd", "snmp"} {
 		svc.Set(n, services.Status{})
 	}
 
@@ -187,6 +188,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 
 	// Serveur IPP/IPPS sur un port unique ; un échec d'écoute est signalé sans arrêter le reste.
 	var ippSrv *http.Server
+	ippPort := 0 // port annoncé en mDNS ; 0 tant que IPP n'écoute pas
 	if cfg.IPPAddr == "" {
 		svc.Set("ipp", services.Status{})
 	} else {
@@ -204,6 +206,10 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 				ReadHeaderTimeout: 10 * time.Second,
 				MaxHeaderBytes:    1 << 20,
 				BaseContext:       func(net.Listener) context.Context { return baseCtx },
+				ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelDebug),
+			}
+			if ta, ok := ippLn.Addr().(*net.TCPAddr); ok {
+				ippPort = ta.Port
 			}
 			svc.Set("ipp", services.Status{Enabled: true, Listening: true, Addr: ippLn.Addr().String()})
 			logger.Info("IPP/IPPS à l'écoute", "adresse", ippLn.Addr().String())
@@ -220,6 +226,28 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 				}
 			}()
 		}
+	}
+
+	// Annonces mDNS / DNS-SD (le port LPD sera renseigné avec le serveur LPD).
+	if !cfg.MDNS {
+		svc.Set("mdns", services.Status{})
+	} else {
+		uiPort := ""
+		if _, p, e := net.SplitHostPort(cfg.UIAddr); e == nil {
+			uiPort = p
+		}
+		adminURL := "http://" + net.JoinHostPort(cfg.Hostname, uiPort)
+		adv := mdns.NewAdvertiser(printers, bus, mdns.NewZeroconfRegistrar(cfg.Hostname, cfg.MDNSIface),
+			mdns.Ports{IPP: ippPort}, adminURL, logger)
+		adv.OnStatus = func(listening bool, errMsg string) {
+			svc.Set("mdns", services.Status{Enabled: true, Listening: listening, Error: errMsg})
+		}
+		svc.Set("mdns", services.Status{Enabled: true})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = adv.Run(runCtx)
+		}()
 	}
 
 	addr := ln.Addr().String()
