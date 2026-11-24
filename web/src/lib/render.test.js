@@ -1,7 +1,7 @@
 // Tests de la logique pure de l'onglet Rendu (node --test, sans dépendance).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderMode, unavailableMessage, pageCount, decodeText } from './render.js';
+import { renderMode, unavailableMessage, pageCount, decodeText, browserFallback } from './render.js';
 
 const job = (o) => ({ language: 'zpl', renderable: true, renderStatus: 'none', pages: 0, ...o });
 
@@ -61,4 +61,20 @@ test('décodage texte : UTF-8 tronqué, contrôle, binaire', () => {
   assert.equal(decodeText(new Uint8Array([0x41, 0x00, 0x42])), null);
   assert.equal(decodeText(new Uint8Array([0xff, 0xfe, 0x41])), null);
   assert.equal(decodeText(null), null);
+});
+
+test('PDF au rendu serveur échoué : repli pdf.js proposé puis choisi', () => {
+  const failedPdf = job({ language: 'pdf', renderStatus: 'failed', renderError: 'gs : erreur' });
+  assert.equal(browserFallback(failedPdf), true);
+  // Sans choix de l'utilisateur, l'échec reste affiché.
+  assert.equal(renderMode(failedPdf, 'full'), 'failed');
+  assert.equal(renderMode(failedPdf, 'full', false), 'failed');
+  // « Afficher avec le navigateur » : rendu par pdf.js.
+  assert.equal(renderMode(failedPdf, 'full', true), 'pdfjs');
+  // Aucun repli pour un autre langage ou un rendu non échoué.
+  assert.equal(browserFallback(job({ language: 'postscript', renderStatus: 'failed' })), false);
+  assert.equal(browserFallback(job({ language: 'pdf', renderStatus: 'done', pages: 1 })), false);
+  assert.equal(browserFallback(null), false);
+  assert.equal(renderMode(job({ language: 'postscript', renderStatus: 'failed' }), 'full', true), 'failed');
+  assert.equal(renderMode(job({ language: 'pdf', renderStatus: 'done', pages: 1 }), 'full', true), 'pages');
 });

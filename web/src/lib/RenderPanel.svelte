@@ -3,7 +3,7 @@
   // texte brut, ou explication de l'absence d'aperçu (voir renderMode).
   import { onDestroy } from 'svelte';
   import { api } from './api.js';
-  import { renderMode, unavailableMessage, pageCount, decodeText } from './render.js';
+  import { renderMode, unavailableMessage, pageCount, decodeText, browserFallback } from './render.js';
   import { openPdf, renderPdfPage } from './pdf.js';
 
   let { job, variant } = $props();
@@ -12,7 +12,10 @@
   const BATCH = 50;
   const TEXT_LIMIT = 64 * 1024;
 
-  const mode = $derived(renderMode(job, variant));
+  // Travail pour lequel l'utilisateur a choisi l'affichage par le navigateur
+  // (PDF au rendu serveur échoué) ; un autre travail repart du rendu serveur.
+  let browserFor = $state(null);
+  const mode = $derived(renderMode(job, variant, browserFor === job.id));
   const downloadUrl = $derived(api.downloadUrl(job.id));
 
   // Annonce aux lecteurs d'écran (région aria-live) : le passage de pending à
@@ -176,6 +179,9 @@
   <p class="muted">Rendu en cours…</p>
 {:else if mode === 'failed'}
   <p class="error">Rendu impossible : {job.renderError || 'erreur de rendu'}</p>
+  {#if browserFallback(job)}
+    <p><button onclick={() => (browserFor = job.id)}>Afficher avec le navigateur</button></p>
+  {/if}
   <p>Le brut reste disponible : <a href={downloadUrl} download>télécharger le contenu brut</a>.</p>
 {:else if mode === 'pages'}
   {#if job.renderError}<p class="notice warn" role="note">{job.renderError}</p>{/if}

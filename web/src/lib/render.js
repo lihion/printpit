@@ -9,8 +9,11 @@ const FULL_ONLY = ['postscript', 'pcl'];
 // - text : texte affiché tel quel ; unavailable : aucun aperçu.
 // Le statut du rendu serveur prime : un PDF rendu par l'image full s'affiche en pages.
 // variant n'influe que sur le message d'absence d'aperçu (unavailableMessage).
-export function renderMode(job, variant) {
+// preferBrowser : l'utilisateur a demandé l'affichage pdf.js d'un PDF dont le
+// rendu serveur a échoué (voir browserFallback).
+export function renderMode(job, variant, preferBrowser = false) {
   if (!job) return 'unavailable';
+  if (preferBrowser && browserFallback(job)) return 'pdfjs';
   switch (job.renderStatus) {
     case 'done':
       return 'pages';
@@ -24,6 +27,12 @@ export function renderMode(job, variant) {
   if (job.language === 'pdf') return 'pdfjs';
   if (job.language === 'text') return 'text';
   return 'unavailable';
+}
+
+// browserFallback indique si un repli pdf.js est proposé : PDF dont le rendu
+// serveur (image full, Ghostscript) a échoué ; pdf.js peut encore l'afficher.
+export function browserFallback(job) {
+  return job?.language === 'pdf' && job.renderStatus === 'failed';
 }
 
 // unavailableMessage explique l'absence d'aperçu (mode « unavailable »).
