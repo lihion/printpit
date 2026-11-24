@@ -15,19 +15,8 @@ import (
 	"github.com/printpit/printpit/internal/render"
 )
 
-const (
-	// maxInput plafonne la taille du document lu en mémoire pour l'aperçu.
-	maxInput = 16 << 20
-	// chunkSize : taille indicative des blocs analysés d'un coup.
-	chunkSize = 1 << 20
-	// maxSide et maxPixels bornent la surface d'une étiquette (cf. raster : 16 Mpx).
-	maxSide   = 4000 * 8
-	maxPixels = 16 << 20
-	// rollHeightMM est la hauteur retenue pour un média en rouleau (HeightMM = 0).
-	rollHeightMM = 150.0
-	// defaultDpmm : 203 dpi si le profil n'indique aucune résolution.
-	defaultDpmm = 8
-)
+// chunkSize : taille indicative des blocs analysés d'un coup.
+const chunkSize = 1 << 20
 
 // Renderer rend les documents ZPL, une page par étiquette (^XA…^XZ).
 type Renderer struct{}
@@ -43,11 +32,11 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 		return err
 	}
 	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, maxInput+1))
+	data, err := io.ReadAll(io.LimitReader(rc, render.MaxInput+1))
 	if err != nil {
 		return err
 	}
-	if len(data) > maxInput {
+	if len(data) > render.MaxInput {
 		return errors.New("document ZPL trop volumineux pour l'aperçu")
 	}
 
@@ -56,7 +45,7 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 	// que réduire la largeur ; seul un média démesuré peut donc gonfler l'image.
 	// Échec explicite et global : le profil est en cause, pas une étiquette.
 	w, h := math.Ceil(opts.LabelWidthMm*float64(opts.Dpmm)), math.Ceil(opts.LabelHeightMm*float64(opts.Dpmm))
-	if w > maxSide || h > maxSide || w*h > maxPixels {
+	if render.LabelTooLarge(w, h) {
 		return fmt.Errorf("ZPL : étiquette de %.0f×%.0f points trop grande pour l'aperçu", w, h)
 	}
 
@@ -113,21 +102,7 @@ func splitChunk(data []byte) (chunk, rest []byte) {
 // (ou premier média), rouleau = 150 mm de haut ; densité issue de la première
 // résolution du profil (203 → 8 dpmm, 300 → 12, 600 → 24, sinon dpi/25,4).
 func drawerOptions(in render.Input) drawers.DrawerOptions {
-	p := in.Printer
-	opts := drawers.DrawerOptions{Dpmm: defaultDpmm}
-	if len(p.Resolutions) > 0 && p.Resolutions[0] > 0 {
-		opts.Dpmm = int(math.Round(float64(p.Resolutions[0]) / 25.4))
-	}
-	for _, m := range p.Media {
-		if m.Name == p.DefaultMedia || opts.LabelWidthMm == 0 {
-			opts.LabelWidthMm, opts.LabelHeightMm = m.WidthMM, m.HeightMM
-			if m.Name == p.DefaultMedia {
-				break
-			}
-		}
-	}
-	if opts.LabelWidthMm > 0 && opts.LabelHeightMm == 0 {
-		opts.LabelHeightMm = rollHeightMM
-	}
+	opts := drawers.DrawerOptions{Dpmm: int(math.Round(float64(render.LabelDPI(in.Printer)) / 25.4))}
+	opts.LabelWidthMm, opts.LabelHeightMm = render.LabelMedia(in.Printer)
 	return opts
 }

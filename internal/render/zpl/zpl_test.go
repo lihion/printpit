@@ -101,7 +101,7 @@ func TestZPLGarbage(t *testing.T) {
 }
 
 func TestZPLTooLarge(t *testing.T) {
-	big := strings.Repeat("A", maxInput+1)
+	big := strings.Repeat("A", render.MaxInput+1)
 	_, err := run(t, big, prn(203))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "trop volumineux")

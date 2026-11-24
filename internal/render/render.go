@@ -17,6 +17,13 @@ import (
 // moteur doit s'arrêter ; le rendu est alors « done » avec les pages produites.
 var ErrMaxPages = errors.New("nombre maximal de pages rendues atteint")
 
+// Warning est l'erreur qu'un moteur renvoie, après avoir émis ses pages, pour
+// signaler un avertissement non bloquant : le rendu reste « done » avec les
+// pages produites et le message devient renderError.
+type Warning struct{ Msg string }
+
+func (w *Warning) Error() string { return w.Msg }
+
 // Input est ce que reçoit un moteur pour rendre un travail.
 type Input struct {
 	Job     job.Job

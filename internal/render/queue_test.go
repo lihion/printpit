@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -333,6 +334,24 @@ func TestQueueMaxPages(t *testing.T) {
 		assert.FileExists(t, e.pagePath(j.ID, n))
 	}
 	assert.NoFileExists(t, e.pagePath(j.ID, 4))
+}
+
+func TestQueueWarningKeepsPages(t *testing.T) {
+	e := newTestEnv(t)
+	e.reg.Register(printer.LangText, rendererFunc(func(ctx context.Context, in render.Input, out render.Emitter) error {
+		if err := out.Image(testImage()); err != nil {
+			return err
+		}
+		return fmt.Errorf("moteur : %w", &render.Warning{Msg: "commandes ignorées : GG"})
+	}))
+	start(t, e.queue(defaultOptions()))
+
+	j := e.ingest(t, "bonjour")
+	got := e.waitRendered(t, j.ID)
+	assert.Equal(t, job.RenderDone, got.RenderStatus)
+	assert.Equal(t, 1, got.Pages)
+	assert.Equal(t, "commandes ignorées : GG", got.RenderError)
+	assert.FileExists(t, e.pagePath(j.ID, 1))
 }
 
 func TestQueueRequeuesPendingOnStart(t *testing.T) {

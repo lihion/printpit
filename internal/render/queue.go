@@ -251,9 +251,12 @@ func (q *Queue) renderJob(ctx context.Context, rd Renderer, j job.Job) (_ outcom
 	}
 
 	pages, limited := em.result()
+	var warn *Warning
 	switch {
 	case limited || errors.Is(err, ErrMaxPages):
 		return outcome{pages: pages, msg: fmt.Sprintf("Rendu limité aux %d premières pages", q.opt.MaxPages)}, true
+	case errors.As(err, &warn):
+		return outcome{pages: pages, msg: warn.Msg}, true
 	case err != nil:
 		q.logger.Info("rendu échoué", "travail", j.ID, "langage", j.Language, "erreur", err)
 		return outcome{msg: err.Error(), failed: true}, true
