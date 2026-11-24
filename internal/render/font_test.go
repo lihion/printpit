@@ -82,3 +82,10 @@ func TestTextClipsOutsideDestination(t *testing.T) {
 	})
 	assert.Equal(t, color.Gray{Y: 255}, img.GrayAt(19, 19))
 }
+
+func TestTextBoldWidensByHalfScale(t *testing.T) {
+	plain, bold := whiteGray(100, 60), whiteGray(100, 60)
+	render.Text(plain, 0, 0, "I", 4, 4, false)
+	render.Text(bold, 0, 0, "I", 4, 4, true)
+	assert.Equal(t, blackBounds(plain).Dx()+2, blackBounds(bold).Dx(), "max(1, 4/2) = 2 points")
+}

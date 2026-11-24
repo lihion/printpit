@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/printpit/printpit/internal/render"
@@ -23,6 +25,8 @@ const (
 	maxData = 4096
 	// maxListed borne le nombre de noms cités dans l'avertissement.
 	maxListed = 20
+	// maxName borne la longueur d'un nom de commande recopié dans le message.
+	maxName = 16
 )
 
 // Renderer rend les documents EPL2, une page par commande P.
@@ -71,14 +75,21 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 	lbl := label{}
 	lbl.width, lbl.height = defaultSize(in, dpi)
 
-	var ignored []string
-	seen := map[string]bool{}
-	ignore := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			ignored = append(ignored, name)
+	// Listes plafonnées à maxListed noms (mémoire bornée) ; truncated mémorise
+	// qu'il y en avait davantage.
+	var ignored, adjusted []string
+	truncated := false
+	record := func(list *[]string, name string) {
+		if slices.Contains(*list, name) {
+			return
 		}
+		if len(*list) >= maxListed {
+			truncated = true
+			return
+		}
+		*list = append(*list, name)
 	}
+	ignore := func(name string) { record(&ignored, name) }
 	pages := 0
 	for line := range strings.SplitSeq(text, "\n") {
 		if err := ctx.Err(); err != nil {
@@ -117,7 +128,10 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 			pages++
 			lbl.ops = lbl.ops[:0]
 		default:
-			o, known, valid := buildOp(cmd)
+			o, known, valid, note := buildOp(cmd)
+			if note != "" {
+				record(&adjusted, note)
+			}
 			switch {
 			case !known:
 				ignore(cmd.name)
@@ -131,13 +145,21 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 	if pages == 0 {
 		return errors.New("EPL : aucune étiquette imprimée (commande P absente)")
 	}
+	var parts []string
 	if len(ignored) > 0 {
-		if len(ignored) > maxListed {
-			ignored = append(ignored[:maxListed], "…")
-		}
-		return &render.Warning{Msg: "commandes ignorées : " + strings.Join(ignored, ", ")}
+		parts = append(parts, "commandes ignorées : "+strings.Join(ignored, ", "))
 	}
-	return nil
+	if len(adjusted) > 0 {
+		parts = append(parts, "valeurs corrigées : "+strings.Join(adjusted, ", "))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	msg := strings.Join(parts, " ; ")
+	if truncated {
+		msg += " …"
+	}
+	return &render.Warning{Msg: msg}
 }
 
 // decodeText lit les octets comme de l'UTF-8, ou comme du Latin-1 à défaut.
@@ -183,10 +205,13 @@ func parseLine(line string) (command, bool) {
 	}
 	if i == 0 {
 		// Ligne sans lettre de tête : nom = premier caractère.
-		_, n := utf8.DecodeRuneInString(line)
-		return command{name: line[:n]}, true
+		r, _ := utf8.DecodeRuneInString(line)
+		if !unicode.IsPrint(r) {
+			r = '?' // jamais de caractère de contrôle dans renderError
+		}
+		return command{name: string(r)}, true
 	}
-	name, rest := line[:i], line[i:]
+	name, rest := line[:min(i, maxName)], line[i:]
 	return command{name: name, args: splitArgs(rest)}, true
 }
 

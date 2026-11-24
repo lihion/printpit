@@ -118,20 +118,60 @@ func TestEPLTwoPrintCommands(t *testing.T) {
 	assert.Len(t, c.pages, 2, "une page par P, copies non multipliées")
 }
 
-func TestEPLRotation(t *testing.T) {
-	boxes := make([]image.Rectangle, 4)
-	for rot := range 4 {
-		c, err := run(t, "N\nq400\nQ400,24\nA100,50,"+string(rune('0'+rot))+",2,1,1,N,\"HELLO\"\nP1\n", prn(203))
-		require.NoError(t, err)
-		boxes[rot] = blackBox(decode(t, c.pages[0]))
-		assert.GreaterOrEqual(t, boxes[rot].Min.X, 100, "rot %d", rot)
-		assert.GreaterOrEqual(t, boxes[rot].Min.Y, 50, "rot %d", rot)
+// grid extrait la matrice (true = noir) du rectangle r.
+func grid(img image.Image, r image.Rectangle) [][]bool {
+	g := make([][]bool, r.Dy())
+	for y := range g {
+		g[y] = make([]bool, r.Dx())
+		for x := range g[y] {
+			g[y][x] = isBlack(img, r.Min.X+x, r.Min.Y+y)
+		}
 	}
-	assert.Greater(t, boxes[0].Dx(), boxes[0].Dy())
-	assert.Greater(t, boxes[1].Dy(), boxes[1].Dx(), "rotation 90 : texte vertical")
-	assert.Equal(t, boxes[0].Size(), boxes[2].Size())
-	assert.Equal(t, boxes[1].Size(), boxes[3].Size())
-	assert.Equal(t, boxes[0].Size(), image.Point{X: boxes[1].Dy(), Y: boxes[1].Dx()})
+	return g
+}
+
+func TestEPLRotation(t *testing.T) {
+	// « F » est asymétrique : tout miroir ou rotation erronée change les pixels.
+	const x0, y0, scale = 100, 50, 3
+	w, h := render.TextWidth("F", scale), render.GlyphHeight*scale
+	grids := make([][][]bool, 4)
+	for rot := range 4 {
+		c, err := run(t, "N\nq400\nQ400,24\nA100,50,"+string(rune('0'+rot))+",1,3,3,N,\"F\"\nP1\n", prn(203))
+		require.NoError(t, err)
+		img := decode(t, c.pages[0])
+		box := image.Rect(x0, y0, x0+w, y0+h)
+		if rot%2 == 1 {
+			box = image.Rect(x0, y0, x0+h, y0+w)
+		}
+		assert.Equal(t, image.Rect(x0, y0, x0+box.Dx(), y0+box.Dy()), box)
+		// Tout le noir est dans la boîte d'encombrement tournée, rien ailleurs.
+		assert.Equal(t, blackIn(img, box), blackIn(img, image.Rect(0, 0, 400, 400)), "rot %d", rot)
+		grids[rot] = grid(img, box)
+	}
+	// Rotation 0 : barre verticale du F contre le bord gauche, barre haute en haut.
+	assert.True(t, grids[0][h/2][0], "rot 0 : montant à gauche")
+	widest, widestRow := 0, 0
+	for v, row := range grids[0] {
+		n := 0
+		for _, b := range row {
+			if b {
+				n++
+			}
+		}
+		if n > widest {
+			widest, widestRow = n, v
+		}
+	}
+	assert.Less(t, widestRow, h/3, "rot 0 : la barre la plus large est en haut")
+	// Rotation 1 (90° horaire) : le haut du texte passe à droite, le début vers le bas.
+	for v := range h {
+		for u := range w {
+			assert.Equal(t, grids[0][v][u], grids[1][u][h-1-v], "rot 1 (u=%d,v=%d)", u, v)
+			assert.Equal(t, grids[0][v][u], grids[2][h-1-v][w-1-u], "rot 2 (u=%d,v=%d)", u, v)
+			assert.Equal(t, grids[0][v][u], grids[3][w-1-u][v], "rot 3 (u=%d,v=%d)", u, v)
+		}
+	}
+	assert.NotEqual(t, grids[0], grids[2], "F n'est pas symétrique par pivot")
 }
 
 func TestEPLUnknownCommandListed(t *testing.T) {
@@ -190,6 +230,52 @@ func TestEPLOffLabelClipped(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, c.pages, 1)
 	assert.Equal(t, image.Rect(0, 0, 100, 100), decode(t, c.pages[0]).Bounds())
+
+	// Éléments rognés isolés : seule la partie visible est noire.
+	for name, tc := range map[string]struct {
+		cmd          string
+		black, white image.Rectangle
+	}{
+		"ligne":  {"LO90,90,100,100", image.Rect(90, 90, 100, 100), image.Rect(0, 0, 90, 90)},
+		"texte":  {"A-30,10,0,1,1,1,N,\"HELLO\"", image.Rect(0, 10, 5, 23), image.Rect(10, 0, 100, 100)},
+		"cadre":  {"X-10,-10,3,50,50", image.Rect(47, 0, 50, 51), image.Rect(0, 51, 100, 100)},
+		"hors-x": {"A99999999,5,0,2,1,1,N,\"X\"", image.Rectangle{}, image.Rect(0, 0, 100, 100)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, err := run(t, "N\nq100\nQ100,24\n"+tc.cmd+"\nP1\n", prn(203))
+			require.NoError(t, err)
+			img := decode(t, c.pages[0])
+			assert.Zero(t, blackIn(img, tc.white))
+			if !tc.black.Empty() {
+				assert.Positive(t, blackIn(img, tc.black))
+			}
+		})
+	}
+}
+
+func TestEPLAdjustedValuesMentioned(t *testing.T) {
+	c, err := run(t, "N\nq200\nQ100,24\nA5,5,7,9,1,1,N,\"AB\"\nP1\n", prn(203))
+	var w *render.Warning
+	require.ErrorAs(t, err, &w)
+	assert.Equal(t, "valeurs corrigées : A (rotation 7 → 0, police 9 → 5)", w.Msg)
+	assert.Greater(t, blackIn(decode(t, c.pages[0]), image.Rect(0, 0, 200, 100)), 0, "le texte reste dessiné")
+}
+
+func TestEPLIgnoredListBoundedAndPrintable(t *testing.T) {
+	var doc strings.Builder
+	doc.WriteString("N\n\x01\x1b[31m\n")
+	for i := range 100 {
+		doc.WriteString(string(rune('A'+i/26)) + string(rune('A'+i%26)) + "1\n")
+	}
+	doc.WriteString("P1\n")
+	_, err := run(t, doc.String(), prn(203))
+	var w *render.Warning
+	require.ErrorAs(t, err, &w)
+	assert.True(t, strings.HasSuffix(w.Msg, " …"), w.Msg)
+	assert.Equal(t, 20, strings.Count(w.Msg, ",")+1)
+	assert.NotContains(t, w.Msg, "\x01")
+	assert.NotContains(t, w.Msg, "\x1b")
+	assert.True(t, strings.HasPrefix(w.Msg, "commandes ignorées : ?, "), w.Msg)
 }
 
 func TestEPLGraphics(t *testing.T) {

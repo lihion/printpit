@@ -119,31 +119,31 @@ func (t *xform) fill(u0, v0, u1, v1 int) {
 
 // buildOp traduit une commande de dessin. known = false pour une commande
 // inconnue ; valid = false si un champ manque ou est incorrect.
-func buildOp(cmd command) (o op, known, valid bool) {
+func buildOp(cmd command) (o op, known, valid bool, note string) {
 	switch cmd.name {
 	case "A":
-		o, valid = textOp(cmd)
-		return o, true, valid
+		o, valid, note = textOp(cmd)
+		return o, true, valid, note
 	case "B":
 		o, valid = barcodeOp(cmd)
-		return o, true, valid
+		return o, true, valid, ""
 	case "b":
 		o, valid = qrOp(cmd)
-		return o, true, valid
+		return o, true, valid, ""
 	case "LO", "LW":
 		v, ok := ints(cmd, 4)
 		if !ok {
-			return nil, true, false
+			return nil, true, false, ""
 		}
 		ink := uint8(0)
 		if cmd.name == "LW" {
 			ink = 255
 		}
-		return func(c *canvas) { c.view(0, 0, 0, 0, 0, ink).fill(v[0], v[1], v[0]+v[2], v[1]+v[3]) }, true, true
+		return func(c *canvas) { c.view(0, 0, 0, 0, 0, ink).fill(v[0], v[1], v[0]+v[2], v[1]+v[3]) }, true, true, ""
 	case "X":
 		v, ok := ints(cmd, 5)
 		if !ok {
-			return nil, true, false
+			return nil, true, false, ""
 		}
 		x1, y1, ep, x2, y2 := v[0], v[1], max(v[2], 1), v[3], v[4]
 		return func(c *canvas) {
@@ -152,9 +152,9 @@ func buildOp(cmd command) (o op, known, valid bool) {
 			t.fill(x1, y2-ep+1, x2, y2+1)
 			t.fill(x1, y1, x1+ep, y2)
 			t.fill(x2-ep+1, y1, x2+1, y2)
-		}, true, true
+		}, true, true, ""
 	}
-	return nil, false, false
+	return nil, false, false, ""
 }
 
 // fontScales : facteur d'agrandissement de la police bitmap par police EPL 1–5.
@@ -164,14 +164,25 @@ var fontScales = [...]int{1, 2, 3, 4, 5}
 func clampMul(n int) int { return min(max(n, 1), 24) }
 
 // textOp : A x,y,rot,police,mh,mv,N|R,"texte".
-func textOp(cmd command) (op, bool) {
+// Une police hors 1–5 retombe sur la plus proche (1 ou 5), une rotation hors
+// 0–3 sur 0 ; note décrit alors la correction (reprise dans le Warning).
+func textOp(cmd command) (_ op, valid bool, note string) {
 	v, ok := ints(cmd, 6)
 	if !ok || len(cmd.args) < 8 || !cmd.args[7].quoted {
-		return nil, false
+		return nil, false, ""
 	}
 	x, y, rot := v[0], v[1], v[2]
-	if rot < 0 || rot > 3 || v[3] < 1 || v[3] > len(fontScales) {
-		return nil, false
+	var fixes []string
+	if rot < 0 || rot > 3 {
+		fixes = append(fixes, "rotation "+strconv.Itoa(rot)+" → 0")
+		rot = 0
+	}
+	if font := min(max(v[3], 1), len(fontScales)); font != v[3] {
+		fixes = append(fixes, "police "+strconv.Itoa(v[3])+" → "+strconv.Itoa(font))
+		v[3] = font
+	}
+	if len(fixes) > 0 {
+		note = "A (" + strings.Join(fixes, ", ") + ")"
 	}
 	scaleX := fontScales[v[3]-1] * clampMul(v[4])
 	scaleY := fontScales[v[3]-1] * clampMul(v[5])
@@ -185,7 +196,7 @@ func textOp(cmd command) (op, bool) {
 			return
 		}
 		render.Text(c.view(x, y, w, h, rot, 0), 0, 0, s, scaleX, scaleY, false)
-	}, true
+	}, true, note
 }
 
 // encode1D encode les données d'un code-barres linéaire selon le type EPL ;

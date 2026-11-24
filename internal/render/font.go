@@ -29,8 +29,8 @@ func TextWidth(s string, scaleX int) int {
 // Text dessine s en noir sur dst, dont (x, y) est le coin supérieur gauche de
 // la première cellule (hauteur GlyphHeight*scaleY). Chaque point de la police
 // devient un bloc scaleX×scaleY, scaleX et scaleY étant ramenés dans [1, 64] ;
-// bold épaissit les traits d'un point supplémentaire horizontal (la largeur
-// de TextWidth ne change pas). Tout ce qui sort de dst.Bounds() est rogné ;
+// bold élargit chaque bloc de max(1, scaleX/2) points vers la droite (la
+// largeur de TextWidth ne change pas). Tout ce qui sort de dst.Bounds() est rogné ;
 // les runes sans glyphe laissent leur cellule vide. Seul Set de dst est
 // utilisé, et la couleur écrite est noire : un dst enveloppe peut la
 // remplacer (texte blanc, rotation).
