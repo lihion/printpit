@@ -51,10 +51,15 @@ Précisions :
 - **`modernc.org/sqlite`** : BSD-3-Clause ; le code SQLite qu'il embarque est dans le domaine
   public, et le module livre ses propres avis tiers (`LICENSE-3RD-PARTY.md`, dont sqlite-vec,
   MIT).
-- **`github.com/ingridhq/zebrash`** (MIT) embarque des polices pour le rendu ZPL : DejaVu Sans
-  Mono (et Bold), sous la licence libre de DejaVu/Bitstream Vera, ainsi que deux polices
-  « custom » (Helvetica Bold Condensed, ZplGS) dont le module ne précise pas l'origine ; elles
-  sont couvertes par la seule ligne de licence du module.
+- **`github.com/ingridhq/zebrash`** (MIT) est utilisé via une copie locale modifiée,
+  [`third_party/zebrash`](third_party/zebrash/PRINTPIT.md), intégrée au module de Printpit :
+  les deux polices « custom » de l'amont, une Helvetica Bold Condensed d'Adobe et une police
+  GS d'origine non précisée, sans licence de redistribution, y sont remplacées par
+  `PrintpitZPL0-Bold` et `PrintpitZPLGS`, dérivées de Roboto Condensed (SIL Open Font
+  License 1.1, Copyright 2011 The Roboto Project Authors) et générées par
+  `scripts/build-zpl-fonts`. Les polices DejaVu Sans Mono (et Bold) restent celles de l'amont,
+  sous licence Bitstream Vera (modifications DejaVu dans le domaine public). Les textes de ces
+  deux licences sont dans `licenses/go/github.com/ingridhq/zebrash/licenses/`.
 - Le module `gopkg.in/yaml.v3` est sous Apache-2.0 (certaines parties sous MIT) ; le fichier
   `NOTICE` du module est conservé dans le cache de modules Go.
 

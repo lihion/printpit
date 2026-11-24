@@ -1,0 +1,30 @@
+#!/bin/sh
+# Régénère les polices de remplacement de la copie locale de zebrash
+# (third_party/zebrash/internal/assets/fonts/PrintpitZPL0-Bold.ttf et
+# PrintpitZPLGS.ttf) à partir de Roboto Condensed (SIL OFL 1.1).
+#
+# La source est épinglée (commit du dépôt google/fonts + SHA-256), fontTools et
+# skia-pathops (fusion des contours) aussi, et SOURCE_DATE_EPOCH fige la date
+# inscrite dans les polices : deux exécutions produisent les mêmes octets.
+# Dépendances sur l'hôte : docker, curl.
+set -eu
+cd "$(dirname "$0")/.."
+
+COMMIT=ae50998cbcab558ae1f047ad5c724ec7261980ca
+URL="https://raw.githubusercontent.com/google/fonts/$COMMIT/ofl/robotocondensed/RobotoCondensed%5Bwght%5D.ttf"
+SHA256=dace262afcee68a5276f200d8026c57221735c0118ab5fda8c2c0d3dc409a8d0
+FONTTOOLS=4.68.0
+PATHOPS=0.9.2
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+curl -sSfL -o "$TMP/RobotoCondensed.ttf" "$URL"
+echo "$SHA256  $TMP/RobotoCondensed.ttf" | sha256sum -c - >/dev/null \
+  || { echo "ÉCHEC : SHA-256 inattendu pour $URL" >&2; exit 1; }
+
+OUT=third_party/zebrash/internal/assets/fonts
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e PIP_DISABLE_PIP_VERSION_CHECK=1 -e SOURCE_DATE_EPOCH=1764000000 \
+  -v "$PWD/third_party/zebrash/fonts-src":/src:ro -v "$TMP":/in:ro -v "$PWD/$OUT":/out \
+  python:3.15-slim sh -c "pip install -q --user --no-warn-script-location fonttools==$FONTTOOLS skia-pathops==$PATHOPS >/dev/null \
+    && python -P /src/build.py /in/RobotoCondensed.ttf /out"
+ls -l "$OUT"

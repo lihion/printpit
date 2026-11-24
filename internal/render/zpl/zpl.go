@@ -9,8 +9,8 @@ import (
 	"io"
 	"math"
 
-	"github.com/ingridhq/zebrash"
-	"github.com/ingridhq/zebrash/drawers"
+	"github.com/printpit/printpit/third_party/zebrash"
+	"github.com/printpit/printpit/third_party/zebrash/drawers"
 
 	"github.com/printpit/printpit/internal/render"
 )

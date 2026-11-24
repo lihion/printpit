@@ -7,6 +7,10 @@
 #
 # 1. « go list -deps » (via scripts/go) donne les modules réellement liés au
 #    binaire ; les dépendances de test ou d'outillage n'en font pas partie.
+#    Les copies de modules intégrées au code (third_party/, ex. zebrash) font
+#    partie du module principal : absentes de cette liste, elles sont déclarées
+#    dans VENDORED avec la version de l'amont et lues dans le dépôt, monté sur
+#    /src.
 # 2. Dans un conteneur jetable, le fichier LICENSE/COPYING de chaque module est
 #    lu et classé d'après son texte (MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0,
 #    ISC, MPL-2.0 ; sinon INCONNUE).
@@ -43,13 +47,18 @@ trap 'rm -rf "$TMP"' EXIT
 status_texts=0
 
 # Modules liés au binaire : chemin, version, répertoire dans le cache du conteneur.
-./scripts/go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/printpit \
-  | sort -u >"$TMP/modules.txt"
+# Copies intégrées dans third_party/ : chemin de l'amont, version copiée, répertoire.
+VENDORED="github.com/ingridhq/zebrash v1.38.0 /src/third_party/zebrash"
+{
+  ./scripts/go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/printpit
+  printf '%s\n' "$VENDORED"
+} | sort -u >"$TMP/modules.txt"
 [ -s "$TMP/modules.txt" ] || { echo "ÉCHEC : aucun module Go trouvé" >&2; exit 1; }
 
-# Classement des licences, dans un conteneur qui ne voit que le cache des modules.
+# Classement des licences, dans un conteneur qui ne voit que le cache des modules
+# et le dépôt (copies intégrées dans third_party/).
 # shellcheck disable=SC2016
-docker run --rm -i -v printpit-gomod:/go/pkg/mod:ro alpine:3 sh -c '
+docker run --rm -i -v printpit-gomod:/go/pkg/mod:ro -v "$PWD":/src:ro alpine:3 sh -c '
   while read -r path version dir; do
     file=""
     for f in LICENSE LICENSE.md LICENSE.txt COPYING LICENCE; do
@@ -75,7 +84,7 @@ docker run --rm -i -v printpit-gomod:/go/pkg/mod:ro alpine:3 sh -c '
 # Textes de licence complets des modules Go liés (étape 6).
 mkdir -p "$TMP/licenses/go/std"
 # shellcheck disable=SC2016
-docker run --rm -i -u "$(id -u):$(id -g)" -v printpit-gomod:/go/pkg/mod:ro -v "$TMP/licenses/go":/out alpine:3 sh -c '
+docker run --rm -i -u "$(id -u):$(id -g)" -v printpit-gomod:/go/pkg/mod:ro -v "$PWD":/src:ro -v "$TMP/licenses/go":/out alpine:3 sh -c '
   status=0
   while read -r path version dir; do
     dest="/out/$path"
