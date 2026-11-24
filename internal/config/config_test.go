@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -102,12 +103,22 @@ func TestConfigRenderDefaults(t *testing.T) {
 	assert.Equal(t, 300, c.RenderDPI)
 }
 
+// PRINTPIT_RENDER_DPI est borné à [24, 600] ; les bornes sont acceptées.
+func TestConfigRenderDPIBounds(t *testing.T) {
+	for _, v := range []int{24, 600} {
+		c := mustLoad(t, env(map[string]string{"PRINTPIT_RENDER_DPI": strconv.Itoa(v)}))
+		assert.Equal(t, v, c.RenderDPI)
+	}
+	_, err := Load(env(map[string]string{"PRINTPIT_RENDER_DPI": "601"}))
+	assert.ErrorContains(t, err, "[24, 600]")
+}
+
 func TestConfigRenderInvalid(t *testing.T) {
 	for key, values := range map[string][]string{
 		"PRINTPIT_RENDER_WORKERS":   {"0", "-1", "abc"},
 		"PRINTPIT_RENDER_TIMEOUT":   {"0", "0s", "-1s", "abc"},
 		"PRINTPIT_RENDER_MAX_PAGES": {"0", "-3", "x"},
-		"PRINTPIT_RENDER_DPI":       {"0", "-150", "1.5"},
+		"PRINTPIT_RENDER_DPI":       {"0", "-150", "1.5", "23", "601", "100000"},
 	} {
 		for _, v := range values {
 			_, err := Load(env(map[string]string{key: v}))

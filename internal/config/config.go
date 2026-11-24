@@ -107,6 +107,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if c.RenderDPI, err = positive(getenv, "PRINTPIT_RENDER_DPI", 150); err != nil {
 		return Config{}, err
 	}
+	// En deçà, les aperçus sont illisibles ; au-delà, un raster A4 couleur
+	// coûte trop de mémoire et de disque par page.
+	if c.RenderDPI < minRenderDPI || c.RenderDPI > maxRenderDPI {
+		return Config{}, fmt.Errorf("PRINTPIT_RENDER_DPI invalide : %q (entier dans [%d, %d] attendu)", getenv("PRINTPIT_RENDER_DPI"), minRenderDPI, maxRenderDPI)
+	}
 
 	host := getenv("PRINTPIT_HOSTNAME")
 	if host == "" {
@@ -118,6 +123,12 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	c.Hostname = host
 	return c, nil
 }
+
+// Bornes de PRINTPIT_RENDER_DPI.
+const (
+	minRenderDPI = 24
+	maxRenderDPI = 600
+)
 
 // addr lit une adresse d'écoute : variable non définie = défaut ; définie
 // (même vide) = valeur telle quelle, la chaîne vide désactivant le service.
