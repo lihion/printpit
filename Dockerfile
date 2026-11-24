@@ -1,12 +1,14 @@
 # syntax=docker/dockerfile:1
 
-# Étape 1 : construction de l'IHM Svelte.
+# Étape 1 : construction de l'IHM Svelte. Comme scripts/build-web : tests
+# unitaires (node --test) puis « npm run build », qui précompresse les assets
+# texte (web/scripts/compress.mjs : seul le .gz des fichiers ≥ 1 Kio est gardé).
 FROM node:lts-alpine AS web
 WORKDIR /w
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
-RUN npm run build
+RUN npm test && npm run build
 
 # Étape 2 : compilation du binaire statique.
 FROM golang:1-alpine AS build

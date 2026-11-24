@@ -99,8 +99,13 @@
       <article class="card" aria-label={p.name}>
         <h2>
           {p.name}
-          {#if p.origin === 'config'}<span class="pill neutral">config</span>{/if}
+          {#if p.origin === 'config'}<span class="pill neutral" aria-describedby="config-{p.slug}">config</span>{/if}
         </h2>
+        {#if p.origin === 'config'}
+          <p class="muted config-note" id="config-{p.slug}">
+            Déclarée dans le fichier de configuration : non modifiable ici (rechargée à chaque démarrage). Seules les pannes sont pilotables.
+          </p>
+        {/if}
         <div class="muted">{[p.make, p.model].filter(Boolean).join(' ')} · <code>{p.slug}</code></div>
         {#each uris(p) as u (u.id)}
           {#if u.uri}
