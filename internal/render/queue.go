@@ -18,10 +18,6 @@ import (
 	"github.com/printpit/printpit/internal/store"
 )
 
-// queueSize borne la file en mémoire ; au-delà, un travail reste « pending »
-// et sera repris par le balayage du démarrage suivant.
-const queueSize = 1024
-
 // errAbandoned refuse les pages d'un moteur abandonné (délai dépassé, arrêt).
 var errAbandoned = errors.New("rendu abandonné")
 
@@ -42,9 +38,14 @@ type Queue struct {
 	opt      QueueOptions
 	logger   *slog.Logger
 
-	ch     chan string
-	mu     sync.Mutex
-	queued map[string]struct{} // en file ou en cours : évite deux rendus simultanés d'un même travail
+	// File d'identifiants non bornée (un identifiant par travail « pending ») :
+	// aucun travail n'est laissé « pending » faute de place. wake réveille un
+	// worker ; chaque worker qui retire un identifiant réveille le suivant
+	// s'il en reste.
+	mu      sync.Mutex
+	pending []string
+	queued  map[string]struct{} // en file ou en cours : évite deux rendus simultanés d'un même travail
+	wake    chan struct{}
 }
 
 // NewQueue crée la file ; elle ne rend rien avant Run.
@@ -60,44 +61,50 @@ func NewQueue(reg *Registry, jobs *job.Service, printers *printer.Service, st *s
 		st:       st,
 		opt:      opt,
 		logger:   logger,
-		ch:       make(chan string, queueSize),
 		queued:   map[string]struct{}{},
+		wake:     make(chan struct{}, 1),
 	}
 }
 
 // Renderable indique si un moteur est enregistré pour ce langage.
 func (q *Queue) Renderable(lang printer.Language) bool { return q.reg.Renderable(lang) }
 
-// Enqueue met un travail en file sans bloquer. File pleine : le travail reste
-// « pending » et sera repris au démarrage suivant.
+// Enqueue met un travail en file sans bloquer (file non bornée).
 func (q *Queue) Enqueue(id string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if _, ok := q.queued[id]; ok {
 		return
 	}
+	q.queued[id] = struct{}{}
+	q.pending = append(q.pending, id)
+	q.signal()
+}
+
+// signal réveille un worker sans bloquer ; q.mu doit être tenu.
+func (q *Queue) signal() {
 	select {
-	case q.ch <- id:
-		q.queued[id] = struct{}{}
+	case q.wake <- struct{}{}:
 	default:
-		q.logger.Warn("file de rendu pleine : rendu reporté au prochain démarrage", "travail", id)
 	}
 }
 
-// enqueueWait met un travail en file en attendant une place (balayage de démarrage).
-func (q *Queue) enqueueWait(ctx context.Context, id string) {
+// pop retire le plus ancien identifiant en file ; ok vaut false si la file est vide.
+func (q *Queue) pop() (id string, ok bool) {
 	q.mu.Lock()
-	if _, ok := q.queued[id]; ok {
-		q.mu.Unlock()
-		return
+	defer q.mu.Unlock()
+	if len(q.pending) == 0 {
+		return "", false
 	}
-	q.queued[id] = struct{}{}
-	q.mu.Unlock()
-	select {
-	case q.ch <- id:
-	case <-ctx.Done():
-		q.release(id)
+	id = q.pending[0]
+	q.pending[0] = ""
+	q.pending = q.pending[1:]
+	if len(q.pending) == 0 {
+		q.pending = nil // libère le tableau sous-jacent
+	} else {
+		q.signal()
 	}
+	return id, true
 }
 
 // release retire un travail de l'ensemble « en file ou en cours ».
@@ -139,19 +146,23 @@ func (q *Queue) requeuePending(ctx context.Context) {
 	}
 	// Tri décroissant côté store : on parcourt depuis la fin.
 	for i := len(pending) - 1; i >= 0 && ctx.Err() == nil; i-- {
-		q.enqueueWait(ctx, pending[i].ID)
+		q.Enqueue(pending[i].ID)
 	}
 }
 
 func (q *Queue) worker(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case id := <-q.ch:
-			q.process(ctx, id)
-			q.release(id)
+	for ctx.Err() == nil {
+		id, ok := q.pop()
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return
+			case <-q.wake:
+			}
+			continue
 		}
+		q.process(ctx, id)
+		q.release(id)
 	}
 }
 
@@ -255,7 +266,11 @@ func (q *Queue) renderJob(ctx context.Context, rd Renderer, j job.Job) (_ outcom
 	var warn *Warning
 	switch {
 	case limited || errors.Is(err, ErrMaxPages):
-		return outcome{pages: pages, msg: fmt.Sprintf("Rendu limité aux %d premières pages", q.opt.MaxPages)}, true
+		msg := fmt.Sprintf("Rendu limité aux %d premières pages", q.opt.MaxPages)
+		if errors.As(err, &warn) {
+			msg += " ; " + warn.Msg
+		}
+		return outcome{pages: pages, msg: msg}, true
 	case errors.As(err, &warn):
 		return outcome{pages: pages, msg: warn.Msg}, true
 	case err != nil:

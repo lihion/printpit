@@ -490,3 +490,53 @@ func TestRegistry(t *testing.T) {
 	assert.True(t, reg.Renderable(printer.LangZPL))
 	assert.False(t, reg.Renderable(printer.LangPDF))
 }
+
+// Plus de travaux en attente que l'ancienne capacité de la file (1024) :
+// aucun ne doit rester « pending » jusqu'au redémarrage.
+func TestQueueOverflowAllRendered(t *testing.T) {
+	e := newTestEnv(t)
+	gate := make(chan struct{})
+	e.reg.Register(printer.LangText, rendererFunc(func(ctx context.Context, in render.Input, out render.Emitter) error {
+		<-gate // le premier rendu bloque la file pendant les mises en file
+		return out.Image(testImage())
+	}))
+	start(t, e.queue(defaultOptions()))
+
+	const n = 1100
+	ids := make([]string, 0, n)
+	for i := range n {
+		ids = append(ids, e.ingest(t, fmt.Sprintf("travail %d", i)).ID)
+	}
+	close(gate)
+	require.Eventually(t, func() bool {
+		pending, _, err := e.jobs.List(context.Background(), job.Filter{RenderStatus: job.RenderPending})
+		require.NoError(t, err)
+		return len(pending) == 0
+	}, 30*time.Second, 50*time.Millisecond)
+	_, total, err := e.jobs.List(context.Background(), job.Filter{RenderStatus: job.RenderDone})
+	require.NoError(t, err)
+	assert.Equal(t, n, total)
+}
+
+// Rendu limité et avertissement du moteur : les deux messages sont gardés.
+func TestQueueMaxPagesWithWarning(t *testing.T) {
+	e := newTestEnv(t)
+	e.reg.Register(printer.LangText, rendererFunc(func(ctx context.Context, in render.Input, out render.Emitter) error {
+		// Le moteur poursuit après le plafond puis signale un avertissement.
+		for range 3 {
+			if err := out.Image(testImage()); err != nil && !errors.Is(err, render.ErrMaxPages) {
+				return err
+			}
+		}
+		return &render.Warning{Msg: "commandes ignorées : GG"}
+	}))
+	opt := defaultOptions()
+	opt.MaxPages = 2
+	start(t, e.queue(opt))
+
+	j := e.ingest(t, "bonjour")
+	got := e.waitRendered(t, j.ID)
+	assert.Equal(t, job.RenderDone, got.RenderStatus)
+	assert.Equal(t, 2, got.Pages)
+	assert.Equal(t, "Rendu limité aux 2 premières pages ; commandes ignorées : GG", got.RenderError)
+}
