@@ -29,6 +29,7 @@ func TestRenderAPI(t *testing.T) {
 	pending := e.ingest(t, "p", "en attente")
 	done := e.ingest(t, "p", "rendu")
 	failed := e.ingest(t, "p", "échec")
+	silent := e.ingest(t, "p", "échec muet")
 	require.Equal(t, job.RenderNone, unavailable.RenderStatus)
 	require.Equal(t, job.RenderPending, pending.RenderStatus)
 
@@ -36,6 +37,7 @@ func TestRenderAPI(t *testing.T) {
 	require.NoError(t, e.st.WritePage(done.ID, 2, strings.NewReader("\x89PNG-page-2")))
 	require.NoError(t, e.deps.Jobs.FinishRender(ctx, done.ID, 2, "", false))
 	require.NoError(t, e.deps.Jobs.FinishRender(ctx, failed.ID, 0, "en-tête raster invalide", true))
+	require.NoError(t, e.deps.Jobs.FinishRender(ctx, silent.ID, 0, "", true))
 
 	path := func(id, page string) string { return "/api/v1/jobs/" + id + "/render/" + page }
 
@@ -62,6 +64,10 @@ func TestRenderAPI(t *testing.T) {
 	resp, b = e.do(t, "GET", path(failed.ID, "1"), "")
 	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
 	assert.JSONEq(t, `{"error":"render_failed","message":"en-tête raster invalide"}`, string(b))
+
+	resp, b = e.do(t, "GET", path(silent.ID, "1"), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+	assert.JSONEq(t, `{"error":"render_failed","message":"erreur de rendu"}`, string(b))
 
 	// GET /jobs/{id} expose l'état du rendu.
 	resp, b = e.do(t, "GET", "/api/v1/jobs/"+failed.ID, "")

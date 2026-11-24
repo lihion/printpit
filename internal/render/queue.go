@@ -231,7 +231,13 @@ func (q *Queue) renderJob(ctx context.Context, rd Renderer, j job.Job) (_ outcom
 	case err = <-result:
 		timedOut = err != nil && errors.Is(rctx.Err(), context.DeadlineExceeded)
 	case <-rctx.Done():
-		timedOut = true
+		// Le moteur a pu finir à l'instant même : un succès n'est pas un délai.
+		select {
+		case err = <-result:
+			timedOut = err != nil && errors.Is(rctx.Err(), context.DeadlineExceeded)
+		default:
+			timedOut = true
+		}
 	}
 	if ctx.Err() != nil {
 		em.closed.Store(true)
@@ -295,7 +301,7 @@ func (e *emitter) PNG(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if err := e.st.WritePage(e.id, n, guardedReader{r: r, closed: &e.closed}); err != nil {
+	if err := e.st.WritePageIf(e.id, n, guardedReader{r: r, closed: &e.closed}, e.open); err != nil {
 		return err
 	}
 	e.pages = n
@@ -316,7 +322,7 @@ func (e *emitter) Image(img image.Image) error {
 		defer close(encoded)
 		pw.CloseWithError(png.Encode(pw, img))
 	}()
-	err = e.st.WritePage(e.id, n, guardedReader{r: pr, closed: &e.closed})
+	err = e.st.WritePageIf(e.id, n, guardedReader{r: pr, closed: &e.closed}, e.open)
 	// Débloque l'encodeur si l'écriture s'est arrêtée avant la fin ; on
 	// l'attend pour que le moteur puisse réutiliser img au retour.
 	pr.CloseWithError(errAbandoned)
@@ -327,6 +333,10 @@ func (e *emitter) Image(img image.Image) error {
 	e.pages = n
 	return nil
 }
+
+// open indique si le rendu accepte encore des pages ; revérifié par le store
+// au moment de publier, sous le verrou des suppressions.
+func (e *emitter) open() bool { return !e.closed.Load() }
 
 // result renvoie le nombre de pages écrites et si le plafond a été atteint.
 func (e *emitter) result() (int, bool) {

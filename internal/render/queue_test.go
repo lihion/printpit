@@ -212,7 +212,7 @@ func TestQueueRecoversPanic(t *testing.T) {
 func TestQueueTimeout(t *testing.T) {
 	e := newTestEnv(t)
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
+	late := make(chan error, 1)
 	e.reg.Register(printer.LangText, rendererFunc(func(ctx context.Context, in render.Input, out render.Emitter) error {
 		rc, err := in.Open()
 		if err != nil {
@@ -223,8 +223,7 @@ func TestQueueTimeout(t *testing.T) {
 		if string(b) == "lent" {
 			// Moteur qui ignore son contexte : il doit être abandonné.
 			<-release
-			// Résultat tardif : ni page écrite ni statut modifié.
-			_ = out.Image(testImage())
+			late <- out.Image(testImage())
 			return nil
 		}
 		return out.Image(testImage())
@@ -244,6 +243,66 @@ func TestQueueTimeout(t *testing.T) {
 	got = e.waitRendered(t, fast.ID)
 	assert.Equal(t, job.RenderDone, got.RenderStatus)
 	assert.Equal(t, 1, got.Pages)
+
+	// Résultat tardif du moteur abandonné : page refusée, statut inchangé.
+	close(release)
+	select {
+	case err := <-late:
+		assert.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("le moteur abandonné n'a pas émis")
+	}
+	assert.NoFileExists(t, e.pagePath(slow.ID, 1))
+	got, err := e.jobs.Get(context.Background(), slow.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.RenderFailed, got.RenderStatus)
+	assert.Equal(t, 0, got.Pages)
+}
+
+// Suppression pendant une rafale d'émissions : suppression sans erreur,
+// aucun dossier ni ligne restants.
+func TestQueueDeleteDuringEmitBurst(t *testing.T) {
+	e := newTestEnv(t)
+	started := make(chan struct{}, 1)
+	e.reg.Register(printer.LangText, rendererFunc(func(ctx context.Context, in render.Input, out render.Emitter) error {
+		rc, err := in.Open()
+		if err != nil {
+			return err
+		}
+		b, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if string(b) != "rafale" {
+			return out.Image(testImage())
+		}
+		for n := 0; ; n++ {
+			if err := out.Image(testImage()); err != nil {
+				return err
+			}
+			if n == 5 {
+				started <- struct{}{}
+			}
+		}
+	}))
+	opt := defaultOptions()
+	opt.MaxPages = 1 << 30
+	start(t, e.queue(opt))
+
+	for i := range 20 {
+		j := e.ingest(t, "rafale")
+		<-started
+		require.NoError(t, e.jobs.Delete(context.Background(), j.ID), "essai %d", i)
+		// Worker unique : le travail suivant rendu prouve que celui-ci est traité.
+		next := e.ingest(t, "suivant")
+		assert.Equal(t, job.RenderDone, e.waitRendered(t, next.ID).RenderStatus)
+		_, err := os.Stat(filepath.Join(e.dir, "jobs", j.ID))
+		require.True(t, os.IsNotExist(err), "essai %d : dossier restant", i)
+		_, err = e.jobs.Get(context.Background(), j.ID)
+		require.ErrorIs(t, err, store.ErrNotFound)
+		require.NoError(t, e.jobs.Delete(context.Background(), next.ID))
+	}
+	_, total, err := e.jobs.List(context.Background(), job.Filter{})
+	require.NoError(t, err)
+	assert.Equal(t, 0, total)
 }
 
 func TestQueueMaxPages(t *testing.T) {

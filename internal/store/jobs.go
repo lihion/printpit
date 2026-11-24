@@ -202,7 +202,7 @@ func (s *Store) RemoveRaw(id string) error {
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(dir)
+	return s.removeJobDir(dir)
 }
 
 // GetJob renvoie le travail ou ErrNotFound.
@@ -306,7 +306,7 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := s.removeJobDir(dir); err != nil {
 		return fmt.Errorf("suppression du blob du travail %q : %w", id, err)
 	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, id)
@@ -347,7 +347,7 @@ func (s *Store) DeleteAllJobs(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := os.RemoveAll(dir); err != nil {
+		if err := s.removeJobDir(dir); err != nil {
 			return fmt.Errorf("suppression du blob du travail %q : %w", id, err)
 		}
 	}

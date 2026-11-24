@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 
 	"github.com/printpit/printpit/internal/printer"
 	_ "modernc.org/sqlite" // pilote SQLite en Go pur (sans CGO)
@@ -23,6 +24,11 @@ var idRe = regexp.MustCompile(`^[0-9A-Za-z]{1,64}$`)
 type Store struct {
 	db  *sql.DB
 	dir string
+
+	// fsMu sérialise la publication d'une page d'aperçu (Mkdir render + Rename)
+	// et la suppression du dossier d'un travail : sans lui, une page écrite
+	// pendant un RemoveAll recrée render/ et fait échouer la suppression.
+	fsMu sync.Mutex
 }
 
 // migrations : l'index i correspond à la version i+1 du schéma.
@@ -65,6 +71,7 @@ func Open(dataDir string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	s.cleanRenderTemp()
 	return s, nil
 }
 

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,6 +50,9 @@ func TestStoreWritePageAtomic(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	assert.Equal(t, "1.png", entries[0].Name())
+	tmp, err := os.ReadDir(filepath.Join(s.dir, "tmp"))
+	require.NoError(t, err)
+	assert.Empty(t, tmp, "aucun temporaire restant")
 
 	// Le brut n'est jamais touché.
 	rc, err := s.OpenRaw(id)
@@ -196,4 +200,81 @@ func TestUpdateJobKeepsRenderResult(t *testing.T) {
 	assert.Equal(t, "autre", got.Reason)
 	assert.Equal(t, job.RenderDone, got.RenderStatus)
 	assert.Equal(t, 2, got.Pages)
+}
+
+// Rafale d'écritures de pages pendant la suppression : la suppression réussit,
+// sans dossier ni ligne restants (course Mkdir/Rename contre RemoveAll).
+func TestDeleteJobDuringPageBurst(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	base := time.Now()
+	for i := range 300 {
+		j := newJob(fmt.Sprintf("J%d", i), "p", base.Add(time.Duration(i)))
+		_, _, err := s.WriteRaw(j.ID, strings.NewReader("brut"), 0)
+		require.NoError(t, err)
+		require.NoError(t, s.InsertJob(ctx, j))
+		for n := 1; n <= 20; n++ {
+			require.NoError(t, s.WritePage(j.ID, n, strings.NewReader("p")))
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for n := 1; ; n++ {
+				if s.WritePage(j.ID, n%30+1, strings.NewReader("png")) != nil {
+					return
+				}
+			}
+		}()
+		require.NoError(t, s.DeleteJob(ctx, j.ID), "essai %d", i)
+		<-done
+		_, err = os.Stat(filepath.Join(s.dir, "jobs", j.ID))
+		require.True(t, os.IsNotExist(err), "essai %d : dossier restant", i)
+		_, err = s.GetJob(ctx, j.ID)
+		require.ErrorIs(t, err, ErrNotFound)
+	}
+	// Même chose pour DeleteAllJobs.
+	j := newJob("ALL", "p", base)
+	_, _, err := s.WriteRaw(j.ID, strings.NewReader("brut"), 0)
+	require.NoError(t, err)
+	require.NoError(t, s.InsertJob(ctx, j))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for n := 1; ; n++ {
+			if s.WritePage(j.ID, n%30+1, strings.NewReader("png")) != nil {
+				return
+			}
+		}
+	}()
+	require.NoError(t, s.DeleteAllJobs(ctx))
+	<-done
+	_, err = os.Stat(filepath.Join(s.dir, "jobs", j.ID))
+	require.True(t, os.IsNotExist(err))
+}
+func TestWritePageIfDiscards(t *testing.T) {
+	s := newStore(t)
+	const id = "J1"
+	_, _, err := s.WriteRaw(id, strings.NewReader("brut"), 0)
+	require.NoError(t, err)
+	err = s.WritePageIf(id, 1, strings.NewReader("p"), func() bool { return false })
+	require.ErrorIs(t, err, ErrDiscarded)
+	_, err = s.OpenPage(id, 1)
+	require.ErrorIs(t, err, ErrNotFound)
+	entries, err := os.ReadDir(filepath.Join(s.dir, "tmp"))
+	require.NoError(t, err)
+	assert.Empty(t, entries, "aucun temporaire restant")
+}
+
+func TestOpenCleansStaleRenderTemp(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "tmp"), 0o700))
+	stale := filepath.Join(dir, "tmp", "render-123.png")
+	other := filepath.Join(dir, "tmp", "ipp-123")
+	require.NoError(t, os.WriteFile(stale, []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(other, []byte("x"), 0o600))
+	s, err := Open(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	assert.NoFileExists(t, stale)
+	assert.FileExists(t, other, "les temporaires IPP/LPD ne sont pas touchés")
 }

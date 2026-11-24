@@ -25,7 +25,11 @@ func (s *server) render(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "render_pending"})
 		return
 	case job.RenderFailed:
-		writeError(w, http.StatusUnprocessableEntity, "render_failed", j.RenderError)
+		msg := j.RenderError
+		if msg == "" {
+			msg = "erreur de rendu"
+		}
+		writeError(w, http.StatusUnprocessableEntity, "render_failed", msg)
 		return
 	case job.RenderDone:
 	default:
