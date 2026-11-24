@@ -118,6 +118,8 @@ COPY --from=ghostpdl /opt/ghostpdl /opt/ghostpdl
 COPY --from=build /out/printpit /printpit
 COPY --from=build --chown=65532:65532 /out/data /data
 COPY LICENSE THIRD_PARTY.md /licenses/
+# Textes complets des modules Go et paquets npm embarqués (scripts/check-licenses).
+COPY licenses/ /licenses/
 USER 65532:65532
 ENV PATH=/opt/ghostpdl/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PRINTPIT_DATA=/data
@@ -143,6 +145,8 @@ FROM scratch AS latest
 COPY --from=build /out/printpit /printpit
 COPY --from=build --chown=65532:65532 /out/data /data
 COPY LICENSE THIRD_PARTY.md /licenses/
+# Textes complets des modules Go et paquets npm embarqués (scripts/check-licenses).
+COPY licenses/ /licenses/
 USER 65532:65532
 ENV PRINTPIT_DATA=/data
 VOLUME /data

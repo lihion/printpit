@@ -3,6 +3,7 @@
 #
 # Usage : scripts/check-licenses            vérifie (code ≠ 0 en cas d'écart)
 #         scripts/check-licenses --write    régénère le tableau de THIRD_PARTY.md
+#                                           et le dossier licenses/
 #
 # 1. « go list -deps » (via scripts/go) donne les modules réellement liés au
 #    binaire ; les dépendances de test ou d'outillage n'en font pas partie.
@@ -16,7 +17,17 @@
 #    pdfjs-dist) doivent être celles de web/package-lock.json.
 # 5. Le tableau entre les marqueurs « go-modules » de THIRD_PARTY.md doit
 #    correspondre à la liste calculée (--write le met à jour).
-# Dépendances sur l'hôte : docker, awk.
+# 6. Textes complets : le dossier versionné licenses/ (copié dans /licenses/
+#    des deux images par le Dockerfile) contient, pour chaque module Go lié,
+#    ses fichiers LICENSE*/LICENCE*/COPYING*/NOTICE*/PATENTS* et son dossier
+#    licenses/ (licenses/go/<module>/), la licence de la bibliothèque standard
+#    Go (licenses/go/std/LICENSE) et, pour chaque paquet npm embarqué, les
+#    fichiers LICENSE*/NOTICE* de son archive npm à la version verrouillée
+#    (licenses/npm/<paquet>/, obtenue par « npm pack »). Échec s'il manque un
+#    texte ou si licenses/ diffère de ce qui est calculé (--write le régénère).
+#    Le dossier est versionné plutôt que généré au build : l'image se
+#    construit sans réseau vers le registre npm et la revue voit les textes.
+# Dépendances sur l'hôte : docker, awk, diff.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -29,6 +40,7 @@ esac
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+status_texts=0
 
 # Modules liés au binaire : chemin, version, répertoire dans le cache du conteneur.
 ./scripts/go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/printpit \
@@ -59,6 +71,73 @@ docker run --rm -i -v printpit-gomod:/go/pkg/mod:ro alpine:3 sh -c '
     else lic="INCONNUE (texte non reconnu)"; fi
     echo "$path	$version	$lic"
   done' <"$TMP/modules.txt" >"$TMP/licenses.tsv"
+
+# Textes de licence complets des modules Go liés (étape 6).
+mkdir -p "$TMP/licenses/go/std"
+# shellcheck disable=SC2016
+docker run --rm -i -u "$(id -u):$(id -g)" -v printpit-gomod:/go/pkg/mod:ro -v "$TMP/licenses/go":/out alpine:3 sh -c '
+  status=0
+  while read -r path version dir; do
+    dest="/out/$path"
+    mkdir -p "$dest"
+    found=0
+    for f in "$dir"/*; do
+      [ -f "$f" ] || continue
+      case "$(basename "$f" | tr "[:lower:]" "[:upper:]")" in
+        LICENSE*|LICENCE*|COPYING*) found=1 ;;
+        NOTICE*|PATENTS*) ;;
+        *) continue ;;
+      esac
+      cp "$f" "$dest/"
+    done
+    if [ -d "$dir/licenses" ]; then cp -r "$dir/licenses" "$dest/"; fi
+    if [ "$found" -eq 0 ]; then
+      echo "ÉCHEC : $path $version : aucun texte de licence à copier" >&2
+      status=1
+    fi
+  done
+  # Cache de modules en lecture seule : copies rendues inscriptibles.
+  chmod -R u+w /out
+  exit "$status"' <"$TMP/modules.txt" || status_texts=1
+# Bibliothèque standard Go, liée à tout binaire Go (même image que scripts/go).
+docker run --rm golang:1-alpine sh -c 'cat "$(go env GOROOT)/LICENSE"' >"$TMP/licenses/go/std/LICENSE" \
+  && [ -s "$TMP/licenses/go/std/LICENSE" ] || { echo "ÉCHEC : licence de la bibliothèque standard Go illisible" >&2; status_texts=1; }
+
+# Textes de licence des paquets npm embarqués, à la version verrouillée.
+NPM_PACKAGES="svelte clsx esm-env pdfjs-dist"
+specs=""
+for pkg in $NPM_PACKAGES; do
+  v=$(awk -v k="\"node_modules/$pkg\": {" 'index($0, k) { getline; gsub(/[^0-9.]/, "", $2); print $2; exit }' web/package-lock.json)
+  [ -n "$v" ] || { echo "ÉCHEC : $pkg absent de web/package-lock.json" >&2; status_texts=1; continue; }
+  specs="$specs $pkg@$v"
+done
+mkdir -p "$TMP/licenses/npm"
+# shellcheck disable=SC2016
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$TMP/licenses/npm":/out node:lts-alpine sh -c '
+  set -eu
+  status=0
+  cd /tmp
+  for spec in "$@"; do
+    pkg=${spec%@*}
+    tgz=$(npm pack --silent "$spec")
+    mkdir -p "x/$pkg" "/out/$pkg"
+    tar -xzf "$tgz" -C "x/$pkg"
+    found=0
+    for f in "x/$pkg"/package/*; do
+      [ -f "$f" ] || continue
+      case "$(basename "$f" | tr "[:lower:]" "[:upper:]")" in
+        LICENSE*|LICENCE*|COPYING*) found=1 ;;
+        NOTICE*) ;;
+        *) continue ;;
+      esac
+      cp "$f" "/out/$pkg/"
+    done
+    if [ "$found" -eq 0 ]; then
+      echo "ÉCHEC : $spec : aucun texte de licence dans le paquet npm" >&2
+      status=1
+    fi
+  done
+  exit "$status"' sh $specs || status_texts=1
 
 # Autorisées : MIT, BSD-2/3-Clause, Apache-2.0, ISC, MPL-2.0 ; exception FTL
 # réservée à github.com/golang/freetype.
@@ -91,7 +170,24 @@ if [ "$MODE" = write ]; then
   ' THIRD_PARTY.md >"$TMP/new.md"
   cat "$TMP/new.md" >THIRD_PARTY.md
   echo "THIRD_PARTY.md mis à jour"
+  if [ "$status_texts" -eq 0 ]; then
+    rm -rf licenses
+    cp -r "$TMP/licenses" licenses
+    echo "licenses/ mis à jour"
+  else
+    echo "ÉCHEC : textes de licence incomplets, licenses/ non modifié" >&2
+    status=1
+  fi
 else
+  [ "$status_texts" -eq 0 ] || status=1
+  if [ ! -d licenses ]; then
+    echo "ÉCHEC : dossier licenses/ absent (scripts/check-licenses --write)" >&2
+    status=1
+  elif ! diff -r licenses "$TMP/licenses" >"$TMP/licenses.diff" 2>&1; then
+    head -n 40 "$TMP/licenses.diff" >&2
+    echo "ÉCHEC : licenses/ est périmé ou incomplet (scripts/check-licenses --write)" >&2
+    status=1
+  fi
   [ -f LICENSE ] || { echo "ÉCHEC : LICENSE absent" >&2; status=1; }
   if [ ! -f THIRD_PARTY.md ]; then
     echo "ÉCHEC : THIRD_PARTY.md absent" >&2
@@ -107,7 +203,7 @@ else
 fi
 
 # Versions npm embarquées : THIRD_PARTY.md doit suivre le verrou de l'IHM.
-for pkg in svelte clsx esm-env pdfjs-dist; do
+for pkg in $NPM_PACKAGES; do
   locked=$(awk -v k="\"node_modules/$pkg\": {" 'index($0, k) { getline; gsub(/[^0-9.]/, "", $2); print $2; exit }' web/package-lock.json)
   listed=$(awk -F'|' -v p="\`$pkg\`" 'index($2, p) == 2 { gsub(/ /, "", $3); print $3; exit }' THIRD_PARTY.md 2>/dev/null || true)
   if [ -z "$locked" ] || [ "$locked" != "$listed" ]; then
@@ -117,5 +213,5 @@ for pkg in svelte clsx esm-env pdfjs-dist; do
 done
 
 cat "$TMP/table.md"
-[ "$status" -eq 0 ] && echo "OK : licences Go conformes" || true
+[ "$status" -eq 0 ] && echo "OK : licences conformes, textes complets dans licenses/" || true
 exit "$status"
