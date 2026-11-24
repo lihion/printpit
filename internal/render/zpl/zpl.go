@@ -18,6 +18,11 @@ import (
 const (
 	// maxInput plafonne la taille du document lu en mémoire pour l'aperçu.
 	maxInput = 16 << 20
+	// chunkSize : taille indicative des blocs analysés d'un coup.
+	chunkSize = 1 << 20
+	// maxSide et maxPixels bornent la surface d'une étiquette (cf. raster : 16 Mpx).
+	maxSide   = 4000 * 8
+	maxPixels = 16 << 20
 	// rollHeightMM est la hauteur retenue pour un média en rouleau (HeightMM = 0).
 	rollHeightMM = 150.0
 	// defaultDpmm : 203 dpi si le profil n'indique aucune résolution.
@@ -46,29 +51,60 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 		return errors.New("document ZPL trop volumineux pour l'aperçu")
 	}
 
-	labels, err := zebrash.NewParser().Parse(data)
-	if err != nil {
-		return fmt.Errorf("ZPL : %w", err)
-	}
-	if len(labels) == 0 {
-		return errors.New("ZPL : aucune étiquette dans le document")
+	opts := drawerOptions(in)
+	// Bornes de surface : Parse ne gère pas ^LL (hauteur = média) et ^PW ne fait
+	// que réduire la largeur ; seul un média démesuré peut donc gonfler l'image.
+	// Échec explicite et global : le profil est en cause, pas une étiquette.
+	w, h := math.Ceil(opts.LabelWidthMm*float64(opts.Dpmm)), math.Ceil(opts.LabelHeightMm*float64(opts.Dpmm))
+	if w > maxSide || h > maxSide || w*h > maxPixels {
+		return fmt.Errorf("ZPL : étiquette de %.0f×%.0f points trop grande pour l'aperçu", w, h)
 	}
 
-	opts := drawerOptions(in)
-	drawer := zebrash.NewDrawer()
-	for i, l := range labels {
-		if err := ctx.Err(); err != nil {
-			return err
+	// Analyse par blocs d'au plus chunkSize octets coupés après un ^XZ : Parse
+	// matérialise tout ce qu'il reçoit (≈ 30 fois la taille de l'entrée) et
+	// l'arrêt au plafond de pages (ErrMaxPages) évite d'analyser le reste. Les
+	// réglages persistants entre étiquettes ne traversent pas deux blocs.
+	parser, drawer := zebrash.NewParser(), zebrash.NewDrawer()
+	page := 0
+	for len(data) > 0 {
+		chunk, rest := splitChunk(data)
+		data = rest
+		labels, err := parser.Parse(chunk)
+		if err != nil {
+			return fmt.Errorf("ZPL : %w", err)
 		}
-		var buf bytes.Buffer
-		if err := drawer.DrawLabelAsPng(l, &buf, opts); err != nil {
-			return fmt.Errorf("ZPL, étiquette %d : %w", i+1, err)
-		}
-		if err := out.PNG(&buf); err != nil {
-			return err
+		for _, l := range labels {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			page++
+			var buf bytes.Buffer
+			if err := drawer.DrawLabelAsPng(l, &buf, opts); err != nil {
+				return fmt.Errorf("ZPL, étiquette %d : %w", page, err)
+			}
+			if err := out.PNG(&buf); err != nil {
+				return err
+			}
 		}
 	}
+	if page == 0 {
+		return errors.New("ZPL : aucune étiquette dans le document")
+	}
 	return nil
+}
+
+// splitChunk coupe data après le premier ^XZ situé au-delà de chunkSize octets
+// (ou prend tout le reste).
+func splitChunk(data []byte) (chunk, rest []byte) {
+	if len(data) <= chunkSize {
+		return data, nil
+	}
+	i := bytes.Index(data[chunkSize:], []byte("^XZ"))
+	if i < 0 {
+		return data, nil
+	}
+	cut := chunkSize + i + len("^XZ")
+	return data[:cut], data[cut:]
 }
 
 // drawerOptions déduit dimensions et densité du profil : média par défaut
