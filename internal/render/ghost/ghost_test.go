@@ -149,6 +149,15 @@ func TestGhostscriptMaxPages(t *testing.T) {
 	assertEmpty(t, tmp)
 }
 
+func TestGhostscriptLastPageLimitsOutput(t *testing.T) {
+	r, tmp := newRenderer(t, "gs")
+	// Collecteur sans plafond : seul -dLastPage borne la production (MaxPages+1).
+	c := &collector{}
+	require.NoError(t, r.Render(context.Background(), input(psPages(20), 3), c))
+	assert.Len(t, c.pages, 4)
+	assertEmpty(t, tmp)
+}
+
 func TestGhostscriptSafer(t *testing.T) {
 	r, tmp := newRenderer(t, "gs")
 	ps := "%!PS\n/Helvetica findfont 12 scalefont setfont\n" +

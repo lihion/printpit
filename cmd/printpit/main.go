@@ -81,6 +81,14 @@ func main() {
 	}
 }
 
+// variantFor annonce « full » si gs et gpcl6 sont tous deux présents.
+func variantFor(gs, gpcl6 string) string {
+	if gs != "" && gpcl6 != "" {
+		return "full"
+	}
+	return "latest"
+}
+
 // healthcheck interroge l'API locale ; une réponse 200 est attendue.
 func healthcheck(cfg config.Config) error {
 	_, port, err := net.SplitHostPort(cfg.UIAddr)
@@ -144,7 +152,6 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	renderers.Register(printer.LangEPL, epl.Renderer{})
 	renderers.Register(printer.LangESCPOS, escpos.Renderer{})
 	// Ghostscript et GhostPCL (image full) : PostScript, PDF et PCL côté serveur.
-	variant := "latest"
 	gsBin, gpcl6Bin := ghost.Detect()
 	tmpDir := filepath.Join(cfg.DataDir, "tmp")
 	if gsBin != "" {
@@ -154,9 +161,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	if gpcl6Bin != "" {
 		renderers.Register(printer.LangPCL, ghost.Renderer{Bin: gpcl6Bin, TmpDir: tmpDir})
 	}
-	if gsBin != "" && gpcl6Bin != "" {
-		variant = "full"
-	}
+	variant := variantFor(gsBin, gpcl6Bin)
 	renderQueue := render.NewQueue(renderers, jobs, printers, st, render.QueueOptions{
 		Workers:  cfg.RenderWorkers,
 		Timeout:  cfg.RenderTimeout,

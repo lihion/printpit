@@ -28,7 +28,8 @@ const (
 	maxStderr = 4 << 10
 	// killGrace borne l'attente des tubes après le SIGKILL du groupe.
 	killGrace = 2 * time.Second
-	// defaultMaxPages s'applique si l'entrée n'indique aucun plafond.
+	// defaultMaxPages est un garde-fou : il ne s'applique que si l'entrée
+	// n'indique aucun plafond (la file renseigne toujours MaxPages).
 	defaultMaxPages = 200
 )
 
@@ -71,7 +72,9 @@ func (r Renderer) Render(ctx context.Context, in render.Input, out render.Emitte
 		maxPages = defaultMaxPages
 	}
 	// Une page de plus que le plafond : l'Emitter la refuse (ErrMaxPages) et
-	// la file signale ainsi que le rendu est tronqué.
+	// la file signale ainsi que le rendu est tronqué. Avec -dLastPage, gs
+	// interprète quand même le reste du document : un document infini finit
+	// au délai et le rendu est alors « failed » (comportement assumé).
 	args := []string{
 		"-dSAFER", "-dBATCH", "-dNOPAUSE", "-dQUIET",
 		"-sDEVICE=png16m",
@@ -84,9 +87,13 @@ func (r Renderer) Render(ctx context.Context, in render.Input, out render.Emitte
 	stderr := &limitedBuffer{max: maxStderr}
 	cmd := exec.CommandContext(ctx, r.Bin, args...)
 	cmd.Dir = work
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.TmpDir}
-	cmd.Stdout = stderr
-	cmd.Stderr = stderr
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + work}
+	// gs écrit le détail de ses erreurs PostScript sur stdout, mêlé au texte
+	// imprimé par le document : on ne garde de stdout que la fin à partir de
+	// « Error: » (voir errorDetail).
+	stdout := &limitedBuffer{max: maxStderr}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr // seul le début de la sortie d'erreur est gardé (4 Kio)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Tue tout le groupe (gs peut lancer des enfants), pas seulement le père.
 	cmd.Cancel = func() error {
@@ -95,8 +102,8 @@ func (r Renderer) Render(ctx context.Context, in render.Input, out render.Emitte
 	cmd.WaitDelay = killGrace
 
 	runErr := cmd.Run()
-	// Sécurité : un petit-fils qui aurait survécu au père est tué aussi.
-	if cmd.Process != nil {
+	// Un petit-fils qui aurait survécu au père en erreur est tué aussi.
+	if (runErr != nil || ctx.Err() != nil) && cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	if ctx.Err() != nil {
@@ -109,7 +116,7 @@ func (r Renderer) Render(ctx context.Context, in render.Input, out render.Emitte
 		return emitErr
 	}
 	if runErr != nil {
-		msg := describe(runErr, stderr.String())
+		msg := describe(runErr, errorDetail(stdout.String(), stderr.String()))
 		if emitted == 0 {
 			return errors.New(msg)
 		}
@@ -167,6 +174,17 @@ func describe(runErr error, output string) string {
 		msg += " : " + out
 	}
 	return msg
+}
+
+// errorDetail extrait le message d'erreur : stdout à partir de « Error: » (le
+// texte imprimé avant est écarté), puis stderr.
+func errorDetail(stdout, stderr string) string {
+	if i := strings.Index(stdout, "Error:"); i >= 0 {
+		stdout = stdout[i:]
+	} else {
+		stdout = ""
+	}
+	return strings.TrimSpace(stdout + "\n" + stderr)
 }
 
 // limitedBuffer conserve au plus max octets (les premiers) et jette le reste.
