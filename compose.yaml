@@ -4,6 +4,13 @@ services:
     build:
       context: .
       target: latest
+    # Variante full (Ghostscript + GhostPCL : rendus PostScript, PCL et PDF
+    # côté serveur, licence AGPL-3.0-or-later en plus de MIT) : remplacer les
+    # trois lignes ci-dessus par :
+    # image: printpit:full
+    # build:
+    #   context: .
+    #   target: full
     # Réseau de l'hôte : obligatoire pour la découverte mDNS (multicast
     # 224.0.0.251:5353) et permet aux autres stacks Docker d'atteindre les
     # imprimantes via l'IP de l'hôte.

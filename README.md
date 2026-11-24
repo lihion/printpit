@@ -15,7 +15,8 @@ Fonctionnalités de cette version :
 - détection du langage reçu : PDF, PostScript, PCL, PWG Raster, URF, ZPL, EPL, ESC/POS, texte (sinon binaire) ;
 - interface web temps réel et API REST (attente d'un travail, simulation de pannes) ;
 - imprimantes déclarées dans l'interface, dans un fichier YAML ou par l'API ;
-- image Docker minimale (binaire statique, base `scratch`, moins de 25 Mio).
+- image Docker minimale (binaire statique, base `scratch`, moins de 25 Mio) et image `full`
+  (Ghostscript et GhostPCL) qui rend aussi PostScript, PCL et PDF côté serveur (voir [Images](#images)).
 
 ## Démarrage rapide
 
@@ -347,14 +348,34 @@ Variante bridge : retirez `network_mode: host`, publiez les ports (`"8631:8631"`
 l'interface) et joignez Printpit par le nom du service sur le réseau commun des stacks ; la
 découverte automatique (mDNS) n'y fonctionne pas.
 
-## Variantes de l'image
+## Images
 
-| Tag | Contenu |
-| --- | --- |
-| `latest` | Image minimale : capture et inspection des travaux (< 25 Mio) |
-| `full` | À venir : rendu des travaux en images |
+| Tag | Base | Taille (système de fichiers / compressée) | Rendus côté serveur |
+| --- | --- | --- | --- |
+| `latest` | `scratch` (binaire statique) | 18,3 Mo / 8,3 Mo | PWG Raster, URF, ZPL, EPL, ESC/POS ; PDF affiché par pdf.js dans l'interface ; PostScript et PCL capturés sans aperçu |
+| `full` | Alpine 3.24 + Ghostscript et GhostPCL 10.08.0 | 67,2 Mo / 35,0 Mo | Tout ce que rend `latest`, plus PostScript, PDF (Ghostscript) et PCL (GhostPCL) |
+
+Tailles mesurées sur le système de fichiers dépaqueté (`docker export`) et sur l'archive
+`docker save`. Les deux images ont le même binaire, les mêmes ports, volume, utilisateur (65532)
+et healthcheck ; la variante active est annoncée par `GET /api/v1/health` (`"variant":"full"`
+quand `gs` et `gpcl6` sont présents).
+
+```sh
+docker build -t printpit:latest .                 # cible par défaut
+docker build --target full -t printpit:full .     # compile Ghostscript et GhostPCL (quelques minutes)
+scripts/test-full                                 # recette de l'image full
+```
 
 Construire une version étiquetée : `docker build --target latest --build-arg VERSION=1.0.0 -t printpit:1.0.0 .`
+
+GhostPCL n'étant pas empaqueté par Alpine, l'image `full` compile `gs` et `gpcl6` depuis l'archive
+officielle [ghostpdl-10.08.0.tar.gz](https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/ghostpdl-10.08.0.tar.gz)
+(somme SHA-512 publiée avec la [release gs10080](https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/tag/gs10080),
+vérifiée à la construction). Ghostscript et GhostPCL sont distribués par Artifex sous licence
+[AGPL-3.0-or-later](https://www.gnu.org/licenses/agpl-3.0.html) : l'image `full` est donc sous
+`MIT AND AGPL-3.0-or-later` (label OCI `org.opencontainers.image.licenses`) ; le texte de licence
+de ghostpdl est copié dans `/opt/ghostpdl/share/doc/LICENSE` et les sources de la version exacte
+sont au lien ci-dessus (labels `io.printpit.ghostpdl.version` et `io.printpit.ghostpdl.source`).
 
 ## Licence
 
