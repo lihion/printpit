@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -28,6 +29,7 @@ import (
 	"github.com/printpit/printpit/internal/render"
 	"github.com/printpit/printpit/internal/render/epl"
 	"github.com/printpit/printpit/internal/render/escpos"
+	"github.com/printpit/printpit/internal/render/ghost"
 	"github.com/printpit/printpit/internal/render/raster"
 	"github.com/printpit/printpit/internal/render/zpl"
 	"github.com/printpit/printpit/internal/services"
@@ -141,6 +143,20 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	renderers.Register(printer.LangZPL, zpl.Renderer{})
 	renderers.Register(printer.LangEPL, epl.Renderer{})
 	renderers.Register(printer.LangESCPOS, escpos.Renderer{})
+	// Ghostscript et GhostPCL (image full) : PostScript, PDF et PCL côté serveur.
+	variant := "latest"
+	gsBin, gpcl6Bin := ghost.Detect()
+	tmpDir := filepath.Join(cfg.DataDir, "tmp")
+	if gsBin != "" {
+		renderers.Register(printer.LangPostScript, ghost.Renderer{Bin: gsBin, TmpDir: tmpDir})
+		renderers.Register(printer.LangPDF, ghost.Renderer{Bin: gsBin, TmpDir: tmpDir})
+	}
+	if gpcl6Bin != "" {
+		renderers.Register(printer.LangPCL, ghost.Renderer{Bin: gpcl6Bin, TmpDir: tmpDir})
+	}
+	if gsBin != "" && gpcl6Bin != "" {
+		variant = "full"
+	}
 	renderQueue := render.NewQueue(renderers, jobs, printers, st, render.QueueOptions{
 		Workers:  cfg.RenderWorkers,
 		Timeout:  cfg.RenderTimeout,
@@ -201,6 +217,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 			Raw:      rawMgr,
 			Bus:      bus,
 			Services: svc,
+			Variant:  variant,
 			AuthUser: cfg.UIAuthUser,
 			AuthPass: cfg.UIAuthPass,
 		}, webui.Handler()),

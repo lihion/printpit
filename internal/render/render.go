@@ -26,10 +26,11 @@ func (w *Warning) Error() string { return w.Msg }
 
 // Input est ce que reçoit un moteur pour rendre un travail.
 type Input struct {
-	Job     job.Job
-	Printer printer.Printer               // zéro si l'imprimante a été supprimée
-	Open    func() (io.ReadCloser, error) // ouvre le brut en lecture (jamais en écriture)
-	DPI     int                           // résolution maximale des aperçus
+	Job      job.Job
+	Printer  printer.Printer               // zéro si l'imprimante a été supprimée
+	Open     func() (io.ReadCloser, error) // ouvre le brut en lecture (jamais en écriture)
+	DPI      int                           // résolution maximale des aperçus
+	MaxPages int                           // pages rendues au plus (plafond de la file)
 }
 
 // Emitter reçoit les pages produites par un moteur ; chaque appel ajoute une

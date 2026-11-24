@@ -29,6 +29,10 @@ var ErrDiscarded = errors.New("page d'aperçu écartée")
 // avec IPP et LPD, qui utilisent leurs propres préfixes).
 const renderTempPrefix = "render-"
 
+// ghostTempPrefix préfixe les dossiers de travail de Ghostscript/GhostPCL
+// (internal/render/ghost) dans <data>/tmp.
+const ghostTempPrefix = "ghost-"
+
 func (s *Store) tmpDir() string { return filepath.Join(s.dir, "tmp") }
 
 // cleanRenderTemp supprime les temporaires de pages laissés par un arrêt brutal.
@@ -36,6 +40,10 @@ func (s *Store) cleanRenderTemp() {
 	stale, _ := filepath.Glob(filepath.Join(s.tmpDir(), renderTempPrefix+"*"))
 	for _, p := range stale {
 		_ = os.Remove(p)
+	}
+	dirs, _ := filepath.Glob(filepath.Join(s.tmpDir(), ghostTempPrefix+"*"))
+	for _, p := range dirs {
+		_ = os.RemoveAll(p)
 	}
 }
 

@@ -132,10 +132,11 @@ func testImage() image.Image {
 
 func TestQueueRendersPages(t *testing.T) {
 	e := newTestEnv(t)
-	var gotDPI int
+	var gotDPI, gotMax int
 	var gotRaw []byte
 	e.reg.Register(printer.LangText, rendererFunc(func(ctx context.Context, in render.Input, out render.Emitter) error {
 		gotDPI = in.DPI
+		gotMax = in.MaxPages
 		rc, err := in.Open()
 		if err != nil {
 			return err
@@ -163,6 +164,7 @@ func TestQueueRendersPages(t *testing.T) {
 	assert.Empty(t, got.RenderError)
 	assert.Equal(t, 2, got.Pages)
 	assert.Equal(t, 150, gotDPI)
+	assert.Equal(t, 200, gotMax)
 	assert.Equal(t, "bonjour", string(gotRaw))
 
 	for n := 1; n <= 2; n++ {

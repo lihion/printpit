@@ -209,10 +209,11 @@ func (q *Queue) renderJob(ctx context.Context, rd Renderer, j job.Job) (_ outcom
 	rctx, cancel := context.WithTimeout(ctx, q.opt.Timeout)
 	defer cancel()
 	in := Input{
-		Job:     j,
-		Printer: p,
-		Open:    func() (io.ReadCloser, error) { return q.st.OpenRaw(j.ID) },
-		DPI:     q.opt.DPI,
+		Job:      j,
+		Printer:  p,
+		Open:     func() (io.ReadCloser, error) { return q.st.OpenRaw(j.ID) },
+		DPI:      q.opt.DPI,
+		MaxPages: q.opt.MaxPages,
 	}
 	result := make(chan error, 1) // tamponné : un moteur abandonné ne bloque pas
 	go func() {
