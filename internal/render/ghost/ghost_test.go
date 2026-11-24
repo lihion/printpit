@@ -197,3 +197,35 @@ func TestDetectAbsent(t *testing.T) {
 	assert.Empty(t, gs)
 	assert.Empty(t, gpcl6)
 }
+
+// Le moteur reçoit TMPDIR = son dossier de travail : ses fichiers
+// temporaires sont supprimés avec lui, jamais laissés dans /tmp.
+func TestGhostTmpdirIsWorkDir(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh absent")
+	}
+	dir := t.TempDir()
+	var page bytes.Buffer
+	require.NoError(t, png.Encode(&page, image.NewGray(image.Rect(0, 0, 2, 2))))
+	pagePath := filepath.Join(dir, "page.png")
+	require.NoError(t, os.WriteFile(pagePath, page.Bytes(), 0o600))
+	seen := filepath.Join(dir, "tmpdir.txt")
+	// Faux gs : note TMPDIR et son dossier courant, puis produit une page.
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n%%s' \"$TMPDIR\" \"$(pwd)\" > %q\ncp %q p-00001.png\n", seen, pagePath)
+	fake := filepath.Join(dir, "gs")
+	require.NoError(t, os.WriteFile(fake, []byte(script), 0o700))
+
+	tmp := filepath.Join(dir, "tmp")
+	r := ghost.Renderer{Bin: fake, TmpDir: tmp}
+	c := &collector{}
+	require.NoError(t, r.Render(context.Background(), input("%!PS\n", 200), c))
+	require.Len(t, c.pages, 1)
+
+	b, err := os.ReadFile(seen)
+	require.NoError(t, err)
+	got := strings.SplitN(string(b), "\n", 2)
+	require.Len(t, got, 2)
+	assert.Equal(t, got[1], got[0], "TMPDIR = dossier de travail")
+	assert.True(t, strings.HasPrefix(filepath.Base(got[0]), "ghost-"), "dossier ghost-* : %q", got[0])
+	assertEmpty(t, tmp)
+}

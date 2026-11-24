@@ -87,7 +87,13 @@ func (r Renderer) Render(ctx context.Context, in render.Input, out render.Emitte
 	stderr := &limitedBuffer{max: maxStderr}
 	cmd := exec.CommandContext(ctx, r.Bin, args...)
 	cmd.Dir = work
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + work}
+	// Fichiers temporaires du moteur dans le dossier de travail : supprimés
+	// avec lui, même après un délai dépassé.
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + work,
+		"TMPDIR=" + work,
+	}
 	// gs écrit le détail de ses erreurs PostScript sur stdout, mêlé au texte
 	// imprimé par le document : on ne garde de stdout que la fin à partir de
 	// « Error: » (voir errorDetail).
