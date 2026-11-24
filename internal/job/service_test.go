@@ -699,3 +699,33 @@ func TestIngestTruncatedPDFCountsPartialBytes(t *testing.T) {
 	assert.True(t, j.Truncated)
 	assert.Equal(t, 2, j.Pages)
 }
+
+// Une panique du compteur de pages PDF ne perd pas le travail (brut déjà
+// écrit) et ne fait pas tomber le processus : Pages reste à 0.
+func TestIngestPDFCounterPanicKeepsJob(t *testing.T) {
+	restore := job.SetPDFPageCount(func(io.ReaderAt, int64) (int, error) {
+		panic("compteur en panique")
+	})
+	t.Cleanup(restore)
+	svc, st, _, _ := newService(t, 1<<20)
+	body := miniPDF(2)
+
+	var j job.Job
+	require.NotPanics(t, func() {
+		var err error
+		j, err = svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader(body)})
+		require.NoError(t, err)
+	})
+	assert.Equal(t, printer.LangPDF, j.Language)
+	assert.Equal(t, 0, j.Pages)
+	assert.Equal(t, job.StatusCompleted, j.Status)
+	got, err := svc.Get(context.Background(), j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, j.ID, got.ID)
+	rc, err := st.OpenRaw(j.ID)
+	require.NoError(t, err)
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	assert.Equal(t, body, string(data))
+}

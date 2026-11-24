@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,6 +90,9 @@ type IngestRequest struct {
 	Fault                                             *printer.Fault // panne déjà consommée par le protocole (nil = aucune)
 	Number                                            int64          // numéro déjà réservé par le protocole (0 = attribuer automatiquement)
 }
+
+// pdfPageCount compte les pages d'un PDF capturé (remplaçable en test).
+var pdfPageCount = pdfinfo.PageCount
 
 // Service gère le cycle de vie des travaux capturés.
 type Service struct {
@@ -241,13 +245,10 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		pages = detect.ZPLLabels(append(head, rest...))
 	case printer.LangPDF:
 		// Le blob est un fichier : lecture aléatoire sur ce qui a été conservé
-		// (y compris un PDF tronqué). Une erreur de comptage laisse Pages à 0.
+		// (y compris un PDF tronqué). Une erreur ou une panique du comptage
+		// laisse Pages à 0.
 		if ra, ok := rc.(io.ReaderAt); ok {
-			var perr error
-			if pages, perr = pdfinfo.PageCount(ra, size); perr != nil {
-				pages = 0
-				slog.Default().Debug("comptage des pages PDF impossible", "job", id, "err", perr)
-			}
+			pages = countPDFPages(id, ra, size)
 		} else {
 			slog.Default().Debug("comptage des pages PDF impossible : blob sans accès aléatoire", "job", id)
 		}
@@ -509,4 +510,23 @@ func (s *Service) OpenPage(id string, n int) (io.ReadCloser, error) {
 // OpenRaw ouvre le blob brut conservé d'un travail ; à fermer par l'appelant.
 func (s *Service) OpenRaw(id string) (io.ReadCloser, error) {
 	return s.store.OpenRaw(id)
+}
+
+// countPDFPages compte les pages du PDF capturé id. Une erreur ou une panique
+// du compteur (entrée hostile) donne 0 : le brut est déjà écrit et le travail
+// doit être enregistré, et une panique sur le chemin de capture Raw/LPD ferait
+// tomber le processus.
+func countPDFPages(id string, ra io.ReaderAt, size int64) (pages int) {
+	defer func() {
+		if v := recover(); v != nil {
+			pages = 0
+			slog.Default().Warn("comptage des pages PDF : panique interceptée", "job", id, "panique", v, "pile", string(debug.Stack()))
+		}
+	}()
+	n, err := pdfPageCount(ra, size)
+	if err != nil {
+		slog.Default().Debug("comptage des pages PDF impossible", "job", id, "err", err)
+		return 0
+	}
+	return n
 }
