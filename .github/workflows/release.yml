@@ -1,6 +1,9 @@
 # Publication Docker Hub, uniquement sur tag « v* » et seulement si les secrets
 # DOCKERHUB_USERNAME et DOCKERHUB_TOKEN existent. Aucun push sur une branche.
 # Une préversion (tag contenant « - », ex. v1.0.0-rc1) ne pousse ni :latest ni :full.
+# Écriture « cond && valeur || '' » (et non « cond && '' || valeur ») : en Actions,
+# '' est faux, donc « x && '' || y » renverrait toujours y. Les lignes de tags vides
+# sont ignorées par build-push-action (liste filtrée des valeurs vides).
 # Variable de dépôt facultative DOCKERHUB_IMAGE : nom complet de l'image
 # (défaut : printpit/printpit ; à remplacer par votre espace de noms Docker Hub).
 name: Release
@@ -66,7 +69,7 @@ jobs:
           build-args: VERSION=${{ env.VERSION }}
           tags: |
             ${{ env.IMAGE }}:${{ env.VERSION }}
-            ${{ contains(github.ref_name, '-') && '' || format('{0}:latest', env.IMAGE) }}
+            ${{ !contains(github.ref_name, '-') && format('{0}:latest', env.IMAGE) || '' }}
           cache-from: type=gha,scope=release-latest
           cache-to: type=gha,scope=release-latest,mode=max
       - name: Image full (amd64, arm64)
@@ -79,6 +82,6 @@ jobs:
           build-args: VERSION=${{ env.VERSION }}
           tags: |
             ${{ env.IMAGE }}:${{ env.VERSION }}-full
-            ${{ contains(github.ref_name, '-') && '' || format('{0}:full', env.IMAGE) }}
+            ${{ !contains(github.ref_name, '-') && format('{0}:full', env.IMAGE) || '' }}
           cache-from: type=gha,scope=release-full
           cache-to: type=gha,scope=release-full,mode=max
