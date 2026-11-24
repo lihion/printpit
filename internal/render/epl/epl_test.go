@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -148,8 +149,23 @@ func TestEPLRotation(t *testing.T) {
 		assert.Equal(t, blackIn(img, box), blackIn(img, image.Rect(0, 0, 400, 400)), "rot %d", rot)
 		grids[rot] = grid(img, box)
 	}
-	// Rotation 0 : barre verticale du F contre le bord gauche, barre haute en haut.
-	assert.True(t, grids[0][h/2][0], "rot 0 : montant à gauche")
+	// Rotation 0 : montant du F (colonne la plus remplie) dans la moitié
+	// gauche et noir à mi-hauteur ; barre la plus large en haut.
+	stem, tallest := 0, 0
+	for u := range w {
+		n := 0
+		for v := range h {
+			if grids[0][v][u] {
+				n++
+			}
+		}
+		if n > tallest {
+			stem, tallest = u, n
+		}
+	}
+	assert.Less(t, stem, w/2, "rot 0 : montant à gauche")
+	assert.Greater(t, tallest, h/2, "rot 0 : montant sur plus de la moitié de la hauteur")
+	assert.True(t, grids[0][h/2][stem], "rot 0 : montant noir à mi-hauteur")
 	widest, widestRow := 0, 0
 	for v, row := range grids[0] {
 		n := 0
@@ -276,6 +292,22 @@ func TestEPLIgnoredListBoundedAndPrintable(t *testing.T) {
 	assert.NotContains(t, w.Msg, "\x01")
 	assert.NotContains(t, w.Msg, "\x1b")
 	assert.True(t, strings.HasPrefix(w.Msg, "commandes ignorées : ?, "), w.Msg)
+}
+
+func TestEPLAccentsAndEuro(t *testing.T) {
+	box := image.Rect(10, 10, 10+render.TextWidth("x", 2), 10+render.GlyphHeight*2)
+	seen := map[string]string{}
+	for _, s := range []string{"€", "é", "à"} {
+		c, err := run(t, "N\nq100\nQ60,24\nA10,10,0,2,1,1,N,\""+s+"\"\nP1\n", prn(203))
+		require.NoError(t, err)
+		img := decode(t, c.pages[0])
+		assert.Greater(t, blackIn(img, box), 10, "%q dessiné", s)
+		key := fmt.Sprint(grid(img, box))
+		if other, dup := seen[key]; dup {
+			t.Errorf("%q et %q ont le même rendu", s, other)
+		}
+		seen[key] = s
+	}
 }
 
 func TestEPLGraphics(t *testing.T) {

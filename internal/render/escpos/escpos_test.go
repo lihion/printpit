@@ -180,6 +180,22 @@ func TestEscposCodepage(t *testing.T) {
 	drawChar(want, 0, 0, '€', style{magX: 1, magY: 1})
 	assert.Equal(t, blackIn(want), blackIn(got))
 	assert.Equal(t, blackBox(want), blackBox(got))
+
+	// « € », « é », « à » laissent des pixels noirs, tous différents.
+	seen := map[string]string{}
+	for name, doc := range map[string]string{
+		"€": sESC + "t\x13\xd5\n",
+		"é": sESC + "t\x02\x82\n",
+		"à": sESC + "t\x02\x85\n",
+	} {
+		img := onePage(t, doc).(*image.Gray)
+		assert.Greater(t, blackIn(img), 10, "%s dessiné", name)
+		key := string(img.SubImage(image.Rect(0, 0, 12, 24)).(*image.Gray).Pix)
+		if other, dup := seen[key]; dup {
+			t.Errorf("%s et %s ont le même rendu", name, other)
+		}
+		seen[key] = name
+	}
 }
 
 func TestEscposRasterImage(t *testing.T) {
