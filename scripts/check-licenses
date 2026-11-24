@@ -12,7 +12,9 @@
 # 3. Échec si une licence n'est pas dans la liste autorisée. Une seule exception
 #    documentée : github.com/golang/freetype (double licence FTL ou GPL-2.0+ au
 #    choix ; la FreeType License, de type BSD avec clause de mention, est retenue).
-# 4. Le tableau entre les marqueurs « go-modules » de THIRD_PARTY.md doit
+# 4. Les versions npm listées dans THIRD_PARTY.md (svelte, clsx, esm-env,
+#    pdfjs-dist) doivent être celles de web/package-lock.json.
+# 5. Le tableau entre les marqueurs « go-modules » de THIRD_PARTY.md doit
 #    correspondre à la liste calculée (--write le met à jour).
 # Dépendances sur l'hôte : docker, awk.
 set -eu
@@ -103,6 +105,16 @@ else
     fi
   fi
 fi
+
+# Versions npm embarquées : THIRD_PARTY.md doit suivre le verrou de l'IHM.
+for pkg in svelte clsx esm-env pdfjs-dist; do
+  locked=$(awk -v k="\"node_modules/$pkg\": {" 'index($0, k) { getline; gsub(/[^0-9.]/, "", $2); print $2; exit }' web/package-lock.json)
+  listed=$(awk -F'|' -v p="\`$pkg\`" 'index($2, p) == 2 { gsub(/ /, "", $3); print $3; exit }' THIRD_PARTY.md 2>/dev/null || true)
+  if [ -z "$locked" ] || [ "$locked" != "$listed" ]; then
+    echo "ÉCHEC : $pkg : THIRD_PARTY.md ($listed) ≠ web/package-lock.json ($locked)" >&2
+    status=1
+  fi
+done
 
 cat "$TMP/table.md"
 [ "$status" -eq 0 ] && echo "OK : licences Go conformes" || true

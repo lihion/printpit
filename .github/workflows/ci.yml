@@ -4,7 +4,10 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  # Réutilisé par release.yml : la publication attend la réussite de la CI.
+  workflow_call:
 
 permissions:
   contents: read
@@ -49,15 +52,16 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - name: Bundle principal < 150 Kio
+      - name: Bundle principal < 150 Kio (brut)
         run: |
-          # Le build ne garde que la version précompressée (.gz) des assets texte ;
-          # pdf.js (chargé à la demande) est un autre morceau, hors de ce seuil.
+          # Le build ne garde que la version précompressée (.gz) des assets texte :
+          # la taille brute est celle du contenu décompressé. pdf.js (chargé à la
+          # demande) est un autre morceau, hors de ce seuil.
           set -eu
           files=$(ls dist/assets/index-*.js.gz)
           [ "$(echo "$files" | wc -l)" -eq 1 ] || { echo "bundle principal introuvable ou ambigu :" >&2; echo "$files" >&2; exit 1; }
-          size=$(stat -c %s "$files")
-          echo "$files : $size octets (limite 153600)"
+          size=$(gzip -dc "$files" | wc -c)
+          echo "$files : $size octets bruts (limite 153600)"
           [ "$size" -lt 153600 ]
 
   licenses:

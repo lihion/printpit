@@ -378,6 +378,7 @@ vérifiée à la construction). Ghostscript et GhostPCL sont distribués par Art
 `MIT AND AGPL-3.0-or-later` (label OCI `org.opencontainers.image.licenses`) ; le texte de licence
 de ghostpdl et ceux des bibliothèques compilées dans `gs` et `gpcl6` (FreeType, libjpeg, libpng,
 zlib, Little CMS, OpenJPEG, jbig2dec, Brotli, polices) sont copiés dans `/opt/ghostpdl/share/licenses/`
+(les images `latest` et `full` contiennent aussi `LICENSE` et `THIRD_PARTY.md` sous `/licenses/`)
 et les sources de la version exacte sont au lien ci-dessus (labels `io.printpit.ghostpdl.version` et `io.printpit.ghostpdl.source`).
 
 ## Publication (Docker Hub)
@@ -400,7 +401,9 @@ si les secrets existent (sinon il se contente de signaler qu'il saute la publica
 4. Pousser un tag : `git tag v1.0.0 && git push origin v1.0.0`.
 
 Le workflow construit pour `linux/amd64` et `linux/arm64` et publie `<image>:1.0.0`, `<image>:latest`,
-`<image>:1.0.0-full` et `<image>:full`. Aucune branche n'est jamais poussée par la CI.
+`<image>:1.0.0-full` et `<image>:full` (une préversion, tag contenant `-` comme `v1.0.0-rc1`, ne pousse ni
+`:latest` ni `:full`). La publication attend la réussite de la CI. Le build arm64 de `full` compile ghostpdl sous
+QEMU : comptez longtemps (le job a un délai de 4 h). Aucune branche n'est jamais poussée par la CI.
 
 ## Contribution
 

@@ -1,5 +1,6 @@
 # Publication Docker Hub, uniquement sur tag « v* » et seulement si les secrets
 # DOCKERHUB_USERNAME et DOCKERHUB_TOKEN existent. Aucun push sur une branche.
+# Une préversion (tag contenant « - », ex. v1.0.0-rc1) ne pousse ni :latest ni :full.
 # Variable de dépôt facultative DOCKERHUB_IMAGE : nom complet de l'image
 # (défaut : printpit/printpit ; à remplacer par votre espace de noms Docker Hub).
 name: Release
@@ -13,6 +14,11 @@ permissions:
   contents: read
 
 jobs:
+  # La publication attend la réussite de toute la CI (tests, licences, images).
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
   secrets:
     name: Vérification des secrets
     runs-on: ubuntu-latest
@@ -33,9 +39,11 @@ jobs:
 
   publish:
     name: Publier sur Docker Hub
-    needs: secrets
+    needs: [ci, secrets]
     if: needs.secrets.outputs.available == 'true'
     runs-on: ubuntu-latest
+    # Le build arm64 de full compile ghostpdl sous QEMU : long.
+    timeout-minutes: 240
     env:
       IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'printpit/printpit' }}
     steps:
@@ -58,7 +66,7 @@ jobs:
           build-args: VERSION=${{ env.VERSION }}
           tags: |
             ${{ env.IMAGE }}:${{ env.VERSION }}
-            ${{ env.IMAGE }}:latest
+            ${{ contains(github.ref_name, '-') && '' || format('{0}:latest', env.IMAGE) }}
           cache-from: type=gha,scope=release-latest
           cache-to: type=gha,scope=release-latest,mode=max
       - name: Image full (amd64, arm64)
@@ -71,6 +79,6 @@ jobs:
           build-args: VERSION=${{ env.VERSION }}
           tags: |
             ${{ env.IMAGE }}:${{ env.VERSION }}-full
-            ${{ env.IMAGE }}:full
+            ${{ contains(github.ref_name, '-') && '' || format('{0}:full', env.IMAGE) }}
           cache-from: type=gha,scope=release-full
           cache-to: type=gha,scope=release-full,mode=max

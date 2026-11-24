@@ -39,6 +39,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
 # Binaire de test du paquet internal/render/ghost, exécuté dans l'étape
 # full-test (mêmes gs/gpcl6 que l'image full) par scripts/test-full.
 FROM build AS ghost-test-bin
+ARG TARGETOS
+ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go test -c -trimpath -o /out/ghost.test ./internal/render/ghost
 
 # Étape 3 : compilation de Ghostscript (gs) et GhostPCL (gpcl6), absents des
@@ -109,6 +111,7 @@ ARG GHOSTPDL_TAG=gs10080
 COPY --from=ghostpdl /opt/ghostpdl /opt/ghostpdl
 COPY --from=build /out/printpit /printpit
 COPY --from=build --chown=65532:65532 /out/data /data
+COPY LICENSE THIRD_PARTY.md /licenses/
 USER 65532:65532
 ENV PATH=/opt/ghostpdl/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PRINTPIT_DATA=/data
@@ -133,6 +136,7 @@ ENTRYPOINT ["/ghost.test"]
 FROM scratch AS latest
 COPY --from=build /out/printpit /printpit
 COPY --from=build --chown=65532:65532 /out/data /data
+COPY LICENSE THIRD_PARTY.md /licenses/
 USER 65532:65532
 ENV PRINTPIT_DATA=/data
 VOLUME /data
