@@ -493,3 +493,56 @@ func TestEscposQueueSetsPagesToTickets(t *testing.T) {
 	assert.Empty(t, got.RenderError)
 	assert.Equal(t, 3, got.Pages)
 }
+
+func TestEscposCancelDuringCostlyCommands(t *testing.T) {
+	digits := strings.Repeat("7", render.MaxQRData)
+	l := len(digits) + 3
+	store := sGS + "(k" + string([]byte{byte(l), byte(l >> 8)}) + "1P0" + digits
+	print := sGS + "(k\x03\x001Q0"
+	for name, doc := range map[string]string{
+		// QR mémorisé une fois, imprimé 300 fois : encodé une seule fois.
+		"impressions": sGS + "(k\x03\x001E0" + store + strings.Repeat(print, 300),
+		// Stocké puis imprimé 300 fois : 300 encodages, interrompus par ctx.
+		"stockages": sGS + "(k\x03\x001E0" + sGS + "(k\x03\x001C\x01" + strings.Repeat(store+print, 300),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			err := Renderer{}.Render(ctx, render.Input{
+				Printer: receipt(80),
+				Open:    func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(doc)), nil },
+			}, &collector{})
+			assert.Less(t, time.Since(start), time.Second, "rendu interrompu à temps")
+			if err != nil {
+				var w *render.Warning
+				if !errors.As(err, &w) {
+					assert.ErrorIs(t, err, context.DeadlineExceeded)
+				}
+			}
+		})
+	}
+}
+
+func TestEscposFeedAfterPendingLine(t *testing.T) {
+	assert.Equal(t, 30+2*30, onePage(t, "A"+sESC+"d\x02").Bounds().Dy(), "ESC d : ligne puis n lignes")
+	assert.Equal(t, 30+10, onePage(t, "A"+sESC+"J\x0a").Bounds().Dy(), "ESC J : ligne puis n points")
+	assert.Equal(t, 30+10+30, onePage(t, "A\n"+sESC+"J\x0aB\n").Bounds().Dy(), "sans ligne en attente : avance seule")
+}
+
+func TestEscposResetClearsQR(t *testing.T) {
+	doc := sGS + "(k\x03\x001C\x10" + sGS + "(k\x04\x001P0x" + sESC + "@" + sGS + "(k\x03\x001Q0" + "A\n"
+	img := onePage(t, doc)
+	assert.Equal(t, 30, img.Bounds().Dy(), "ESC @ efface le QR mémorisé")
+	img = onePage(t, sGS+"(k\x03\x001C\x10"+sESC+"@"+sGS+"(k\x04\x001P0x"+sGS+"(k\x03\x001Q0")
+	q := render.EncodeQR("x", qr.M)
+	assert.Equal(t, q.Bounds().Dx()*3, blackBox(img).Dx(), "module par défaut après ESC @")
+}
+
+func TestEscposUnknownDLESkipsTwoBytes(t *testing.T) {
+	c, err := run(t, "\x10\x99A\n")
+	var w *render.Warning
+	require.ErrorAs(t, err, &w)
+	assert.Equal(t, "séquences ignorées : DLE 0x99", w.Msg)
+	assert.Equal(t, blackIn(onePage(t, "A\n")), blackIn(c.pages[0]), "l'octet suivant DLE n'est pas imprimé")
+}

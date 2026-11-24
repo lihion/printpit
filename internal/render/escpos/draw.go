@@ -3,7 +3,6 @@ package escpos
 import (
 	"image"
 	"image/color"
-	"image/draw"
 
 	"github.com/boombuler/barcode"
 
@@ -107,11 +106,19 @@ type item struct {
 	draw func(dst *image.Gray, x, y int)
 }
 
-// fill noircit (ink = 0) ou blanchit (ink = 255) r, rogné à dst.
+// fill noircit (ink = 0) ou blanchit (ink = 255) r, rogné à dst, par
+// balayage direct de Pix.
 func fill(dst *image.Gray, r image.Rectangle, ink uint8) {
 	r = r.Intersect(dst.Rect)
-	if !r.Empty() {
-		draw.Draw(dst, r, &image.Uniform{C: color.Gray{Y: ink}}, image.Point{}, draw.Src)
+	if r.Empty() {
+		return
+	}
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		start := dst.PixOffset(r.Min.X, y)
+		row := dst.Pix[start : start+r.Dx()]
+		for i := range row {
+			row[i] = ink
+		}
 	}
 }
 

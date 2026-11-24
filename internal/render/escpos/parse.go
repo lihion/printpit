@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/boombuler/barcode"
 	"github.com/boombuler/barcode/qr"
@@ -39,7 +40,7 @@ const (
 	marginMM = 4
 	// maxQRModule plafonne la taille d'un module QR (points).
 	maxQRModule = 16
-	// ctxEvery : ctx est consulté tous les ctxEvery octets lus.
+	// ctxEvery : ctx est consulté tous les ctxEvery octets consommés.
 	ctxEvery = 4096
 	// truncatedMsg signale un ticket coupé au plafond de hauteur.
 	truncatedMsg = "ticket tronqué pour l'aperçu à 20000 points"
@@ -112,20 +113,34 @@ type parser struct {
 	qrModule                  int
 	qrLevel                   qr.ErrorCorrectionLevel
 	qrData                    []byte
+	qrCode                    barcode.Barcode // QR encodé, gardé jusqu'au prochain stockage
 
 	pages int
 	// Avertissements : séquences ignorées, tronquées, données non rendues.
 	ignored, truncSeq, unrendered render.NameList
 	tapeTruncated                 bool
 
+	// ctx est le contexte du rendu ; halted : ctx annulé, plus rien n'est
+	// dessiné et run s'arrête.
+	ctx    context.Context
+	halted bool
+
 	onRune func(r rune) // crochet de test
 }
 
 func newParser(data []byte, width int) *parser {
-	p := &parser{data: data, tape: tape{width: width}}
+	p := &parser{data: data, tape: tape{width: width}, ctx: context.Background()}
 	p.reset()
-	p.qrModule, p.qrLevel = 3, qr.M
 	return p
+}
+
+// stopped indique si le rendu est annulé ; consulté avant chaque impression,
+// coûteuse (lignes, images, codes-barres).
+func (p *parser) stopped() bool {
+	if !p.halted && p.ctx.Err() != nil {
+		p.halted = true
+	}
+	return p.halted
 }
 
 // reset applique ESC @ : styles et réglages par défaut, ligne en attente
@@ -136,16 +151,22 @@ func (p *parser) reset() {
 	p.spacing = defaultSpacing
 	p.cp = codePages[0]
 	p.barHeight, p.barModule, p.hri = 162, 3, 0
+	p.qrModule, p.qrLevel, p.qrData, p.qrCode = 3, qr.M, nil, nil
 	p.line, p.lineW = p.line[:0], 0
 }
 
 // run interprète tout le flux puis renvoie l'avertissement éventuel.
 func (p *parser) run(ctx context.Context, out render.Emitter) error {
-	for n := 0; p.i < len(p.data); n++ {
-		if n%ctxEvery == 0 {
+	p.ctx = ctx
+	checked := -ctxEvery
+	for p.i < len(p.data) {
+		// ctx est consulté tous les ctxEvery octets consommés, et après toute
+		// impression qui l'a trouvé annulé (halted).
+		if p.halted || p.i-checked >= ctxEvery {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			checked = p.i
 		}
 		if err := p.step(out); err != nil {
 			return err
@@ -310,11 +331,11 @@ func (p *parser) escape() {
 		}
 	case 'd':
 		if a, ok := p.args(name, 1); ok {
-			p.printLine(int(a[0]) * p.spacing)
+			p.feed(int(a[0]) * p.spacing)
 		}
 	case 'J':
 		if a, ok := p.args(name, 1); ok {
-			p.printLine(int(a[0]))
+			p.feed(int(a[0]))
 		}
 	case 'p':
 		p.args(name, 3) // tiroir-caisse : sans effet visuel
@@ -454,7 +475,8 @@ func (p *parser) dataLink() {
 		p.ignored.Add("DLE DC4")
 		p.args("DLE DC4", 3)
 	default:
-		p.ignored.Add("0x10")
+		p.i++
+		p.ignored.Add(cmdName("DLE", c))
 	}
 }
 
@@ -517,6 +539,10 @@ func (p *parser) add(it item) {
 // printLine imprime la ligne en attente (éléments alignés en bas de ligne) et
 // avance du plus grand de minAdvance et de la hauteur de la ligne.
 func (p *parser) printLine(minAdvance int) {
+	if p.stopped() {
+		p.line, p.lineW = p.line[:0], 0
+		return
+	}
 	lineH := 0
 	for _, it := range p.line {
 		lineH = max(lineH, it.h)
@@ -533,6 +559,16 @@ func (p *parser) printLine(minAdvance int) {
 		}
 	}
 	p.line, p.lineW = p.line[:0], 0
+}
+
+// feed imprime la ligne en attente (s'il y en a une), puis avance de n points.
+func (p *parser) feed(n int) {
+	if len(p.line) > 0 {
+		p.printLine(p.spacing)
+	}
+	if n > 0 && !p.stopped() {
+		p.advance(n)
+	}
 }
 
 // advance réserve h rangées du ticket et note le dépassement du plafond.
@@ -562,7 +598,7 @@ func (p *parser) block(w, h int, draw func(dst *image.Gray, x int)) {
 	if len(p.line) > 0 {
 		p.printLine(p.spacing)
 	}
-	if p.tape.full || h <= 0 {
+	if p.tape.full || h <= 0 || p.stopped() {
 		return
 	}
 	p.tape.content = true
@@ -721,6 +757,9 @@ func (p *parser) barcode() {
 		p.unrendered.Add(name + " " + strconv.Itoa(int(m)))
 		return
 	}
+	if p.tape.full || p.stopped() {
+		return // rien ne serait dessiné : pas d'encodage
+	}
 	text := string(data)
 	switch sym {
 	case render.Code128:
@@ -796,8 +835,8 @@ func (p *parser) drawLinear(bc barcode.Barcode, text string) {
 	p.block(w, h, func(dst *image.Gray, x int) {
 		y := dst.Rect.Min.Y
 		drawBarcode(dst, bc, x, y+top, module, barH)
-		tx := x + (w-len(text)*fonts[0].w)/2
-		for i, r := range text {
+		tx := x + (w-utf8.RuneCountInString(text)*fonts[0].w)/2
+		for i, r := range []rune(text) {
 			if above {
 				drawChar(dst, tx+i*fonts[0].w, y, r, plain)
 			}
@@ -849,12 +888,12 @@ func (p *parser) qrCommand(payload []byte) {
 		}
 	case 69:
 		if len(params) > 0 {
-			if l, ok := qrLevels[params[0]]; ok {
-				p.qrLevel = l
+			if l, ok := qrLevels[params[0]]; ok && l != p.qrLevel {
+				p.qrLevel, p.qrCode = l, nil
 			}
 		}
 	case 80:
-		p.qrData = nil
+		p.qrData, p.qrCode = nil, nil
 		if len(params) < 1 {
 			return
 		}
@@ -872,14 +911,17 @@ func (p *parser) qrCommand(payload []byte) {
 
 // printQR imprime le QR mémorisé.
 func (p *parser) printQR() {
-	if len(p.qrData) == 0 {
+	if len(p.qrData) == 0 || p.tape.full || p.stopped() {
 		return
 	}
-	bc := render.EncodeQR(string(p.qrData), p.qrLevel)
-	if bc == nil {
-		p.unrendered.Add("GS ( k (QR non encodable)")
-		return
+	if p.qrCode == nil {
+		if p.qrCode = render.EncodeQR(string(p.qrData), p.qrLevel); p.qrCode == nil {
+			p.unrendered.Add("GS ( k (QR non encodable)")
+			p.qrData = nil // inutile de réessayer à chaque impression
+			return
+		}
 	}
+	bc := p.qrCode
 	module := p.qrModule
 	n := bc.Bounds().Dx() * module
 	p.block(n, n, func(dst *image.Gray, x int) {
