@@ -16,6 +16,7 @@ import (
 	"github.com/printpit/printpit/internal/detect"
 	"github.com/printpit/printpit/internal/events"
 	"github.com/printpit/printpit/internal/printer"
+	"github.com/printpit/printpit/internal/render/pdfinfo"
 )
 
 // Store est la persistance dont le service a besoin (implémentée par internal/store).
@@ -231,12 +232,23 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 	}
 	lang := detect.Language(head, req.DeclaredFormat)
 	pages := 0
-	if lang == printer.LangZPL {
+	switch lang {
+	case printer.LangZPL:
 		rest, err := io.ReadAll(rc)
 		if err != nil {
 			return Job{}, s.discardRaw(id, err)
 		}
 		pages = detect.ZPLLabels(append(head, rest...))
+	case printer.LangPDF:
+		// Le blob est un fichier : lecture aléatoire sur ce qui a été conservé
+		// (y compris un PDF tronqué). Une erreur de comptage laisse Pages à 0.
+		if ra, ok := rc.(io.ReaderAt); ok {
+			var perr error
+			if pages, perr = pdfinfo.PageCount(ra, size); perr != nil {
+				pages = 0
+				slog.Default().Debug("comptage des pages PDF impossible", "job", id, "err", perr)
+			}
+		}
 	}
 
 	renderable := s.renderer != nil && s.renderer.Renderable(lang)

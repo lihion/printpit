@@ -662,3 +662,40 @@ func TestFinishRender(t *testing.T) {
 	_, err = st.GetJob(ctx, txt.ID)
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
+
+// miniPDF est un PDF sans xref (repli textuel) de n pages.
+func miniPDF(n int) string {
+	var sb strings.Builder
+	sb.WriteString("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	sb.WriteString("2 0 obj\n<< /Type /Pages /Kids [] /Count 9 >>\nendobj\n")
+	for i := range n {
+		sb.WriteString(strings.Replace("N 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n", "N", string(rune('3'+i)), 1))
+	}
+	return sb.String()
+}
+
+func TestIngestPDFSetsPages(t *testing.T) {
+	svc, _, _, _ := newService(t, 1<<20)
+	j, err := svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader(miniPDF(3))})
+	require.NoError(t, err)
+	assert.Equal(t, printer.LangPDF, j.Language)
+	assert.Equal(t, 3, j.Pages)
+	assert.False(t, j.Renderable)
+	assert.Equal(t, job.RenderNone, j.RenderStatus)
+
+	// PDF illisible : Pages 0, le travail est quand même conservé.
+	j, err = svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader("%PDF-1.4\nn'importe quoi")})
+	require.NoError(t, err)
+	assert.Equal(t, printer.LangPDF, j.Language)
+	assert.Equal(t, 0, j.Pages)
+}
+
+func TestIngestTruncatedPDFCountsPartialBytes(t *testing.T) {
+	body := miniPDF(3)
+	svc, _, _, _ := newService(t, int64(strings.Index(body, "5 0 obj")))
+	j, err := svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader(body)})
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.True(t, j.Truncated)
+	assert.Equal(t, 2, j.Pages)
+}

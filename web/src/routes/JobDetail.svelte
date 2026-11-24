@@ -101,7 +101,7 @@
   <div class="row" style="margin-bottom:1rem">
     <span class="pill {job.status}">{STATUS_LABELS[job.status] ?? job.status}</span>
     {#if job.truncated}<span class="pill warn">tronqué</span>{/if}
-    <a class="btn" href={api.rawUrl(job.id)} download>Télécharger</a>
+    <a class="btn" href={api.rawUrl(job.id) + '?download=1'} download>Télécharger</a>
     <button class="danger" onclick={remove}>Supprimer</button>
   </div>
   <dl class="meta">
