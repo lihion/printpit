@@ -93,6 +93,10 @@ func scanJob(data string, number sql.NullInt64) (job.Job, error) {
 		return job.Job{}, err
 	}
 	j.Number = number.Int64
+	if j.RenderStatus == "" {
+		// Travail antérieur au rendu d'aperçu : pas de renderStatus en base.
+		j.RenderStatus = job.RenderNone
+	}
 	return j, nil
 }
 
@@ -136,16 +140,30 @@ func (s *Store) InsertJob(ctx context.Context, j job.Job) error {
 	return err
 }
 
+// mergeData est l'expression SQL du nouveau JSON d'un travail (paramètre ?5)
+// qui conserve le résultat du rendu déjà en base : renderStatus, renderError
+// et pages (si le nouveau compte est nul). Ces champs n'appartiennent qu'à
+// SetRenderResult ; une copie lue avant la fin du rendu (ReleaseHeld, Cancel)
+// ne doit pas les écraser.
+const mergeData = `json_set(?5,
+	'$.renderStatus', COALESCE(json_extract(data, '$.renderStatus'), json_extract(?5, '$.renderStatus')),
+	'$.renderError', COALESCE(json_extract(data, '$.renderError'), json_extract(?5, '$.renderError'), ''),
+	'$.pages', CASE
+		WHEN COALESCE(json_extract(?5, '$.pages'), 0) = 0 THEN COALESCE(json_extract(data, '$.pages'), 0)
+		ELSE json_extract(?5, '$.pages')
+	END)`
+
 // UpdateJob remplace un travail existant, ou renvoie ErrNotFound. Le numéro
 // n'est jamais modifié : NULL n'existe que pour les données de test, et un
-// Number à 0 ne doit pas effacer un numéro attribué.
+// Number à 0 ne doit pas effacer un numéro attribué. Le résultat du rendu en
+// base est conservé (cf. mergeData).
 func (s *Store) UpdateJob(ctx context.Context, j job.Job) error {
 	data, err := json.Marshal(j)
 	if err != nil {
 		return err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE jobs SET printer = ?, status = ?, language = ?, received_at = ?, data = ? WHERE id = ?`,
+		`UPDATE jobs SET printer = ?1, status = ?2, language = ?3, received_at = ?4, data = `+mergeData+` WHERE id = ?6`,
 		j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data), j.ID)
 	if err != nil {
 		return err
@@ -157,14 +175,15 @@ func (s *Store) UpdateJob(ctx context.Context, j job.Job) error {
 }
 
 // UpdateJobIfStatus remplace un travail seulement s'il est encore au statut
-// from (transition atomique) ; applied indique si la ligne a été modifiée.
+// from (transition atomique) ; applied indique si la ligne a été modifiée. Le
+// résultat du rendu en base est conservé (cf. mergeData).
 func (s *Store) UpdateJobIfStatus(ctx context.Context, j job.Job, from job.Status) (applied bool, err error) {
 	data, err := json.Marshal(j)
 	if err != nil {
 		return false, err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE jobs SET printer = ?, status = ?, language = ?, received_at = ?, data = ? WHERE id = ? AND status = ?`,
+		`UPDATE jobs SET printer = ?1, status = ?2, language = ?3, received_at = ?4, data = `+mergeData+` WHERE id = ?6 AND status = ?7`,
 		j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data), j.ID, string(from))
 	if err != nil {
 		return false, err
@@ -224,6 +243,11 @@ func (s *Store) ListJobs(ctx context.Context, f job.Filter) ([]job.Job, int, err
 	if f.Status != "" {
 		conds = append(conds, "status = ?")
 		args = append(args, string(f.Status))
+	}
+	if f.RenderStatus != "" {
+		// Champ JSON absent (travail antérieur au rendu d'aperçu) = none.
+		conds = append(conds, "COALESCE(json_extract(data, '$.renderStatus'), ?) = ?")
+		args = append(args, job.RenderNone, f.RenderStatus)
 	}
 	if !f.Since.IsZero() {
 		conds = append(conds, "received_at >= ?")

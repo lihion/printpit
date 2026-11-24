@@ -32,6 +32,15 @@ type Store interface {
 	GetJobByNumber(ctx context.Context, n int64) (Job, error)
 	UpdateJobIfStatus(ctx context.Context, j Job, from Status) (bool, error)
 	RemoveRaw(id string) error
+	SetRenderResult(ctx context.Context, id, status, renderErr string, pages int) (Job, error)
+	OpenPage(id string, n int) (io.ReadCloser, error)
+}
+
+// Renderer est la file de rendu vue du service : elle dit quels langages ont
+// un rendu serveur et reçoit les travaux à rendre (implémentée par render.Queue).
+type Renderer interface {
+	Renderable(lang printer.Language) bool
+	Enqueue(id string)
 }
 
 // ErrNotCancelable signale l'annulation d'un travail qui n'est pas retenu.
@@ -87,6 +96,7 @@ type Service struct {
 	bus      *events.Bus
 	maxSize  int64
 	now      func() time.Time
+	renderer Renderer // nil : aucun rendu
 
 	lastNumber atomic.Int64 // dernier numéro attribué
 	seedMu     sync.Mutex
@@ -114,6 +124,11 @@ func NewService(st Store, printers PrinterLookup, bus *events.Bus, maxSize int64
 		}
 	})
 	return s
+}
+
+// SetRenderer branche la file de rendu ; à appeler avant toute réception.
+func (s *Service) SetRenderer(r Renderer) {
+	s.renderer = r
 }
 
 // Init amorce le compteur de numéros à partir du plus grand numéro en base.
@@ -224,6 +239,12 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		pages = detect.ZPLLabels(append(head, rest...))
 	}
 
+	renderable := s.renderer != nil && s.renderer.Renderable(lang)
+	renderStatus := RenderNone
+	if renderable {
+		renderStatus = RenderPending
+	}
+
 	status, reason := faultOutcome(req.Fault)
 	switch {
 	case readErr != nil:
@@ -253,7 +274,8 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		Status:         status,
 		Reason:         reason,
 		Attributes:     req.Attributes,
-		Renderable:     false, // rendu : plan 3
+		Renderable:     renderable,
+		RenderStatus:   renderStatus,
 		ReceivedAt:     received,
 	}
 	if status != StatusHeld {
@@ -265,6 +287,9 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		return Job{}, s.discardRaw(id, err)
 	}
 	s.bus.Publish(events.Event{Type: events.JobCreated, Data: j})
+	if renderable {
+		s.renderer.Enqueue(id)
+	}
 	if readErr != nil {
 		return j, fmt.Errorf("%w : %w", ErrIncomplete, readErr)
 	}
@@ -440,6 +465,31 @@ func (s *Service) DeleteAll(ctx context.Context) error {
 	}
 	s.bus.Publish(events.Event{Type: events.JobsCleared})
 	return nil
+}
+
+// FinishRender enregistre l'issue d'un rendu : RenderStatus (done, ou failed si
+// failed), RenderError et Pages (seulement si le travail n'a pas encore de
+// compte de pages et pages > 0), sans toucher aux autres champs ; publie
+// job.updated. Un travail supprimé entre-temps n'est pas recréé (nil).
+func (s *Service) FinishRender(ctx context.Context, id string, pages int, renderErr string, failed bool) error {
+	status := RenderDone
+	if failed {
+		status = RenderFailed
+	}
+	j, err := s.store.SetRenderResult(ctx, id, status, renderErr, pages)
+	if errors.Is(err, printer.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{Type: events.JobUpdated, Data: j})
+	return nil
+}
+
+// OpenPage ouvre l'aperçu PNG de la page n (à partir de 1) ; à fermer par l'appelant.
+func (s *Service) OpenPage(id string, n int) (io.ReadCloser, error) {
+	return s.store.OpenPage(id, n)
 }
 
 // OpenRaw ouvre le blob brut conservé d'un travail ; à fermer par l'appelant.

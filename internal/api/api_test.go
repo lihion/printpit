@@ -26,6 +26,7 @@ import (
 type env struct {
 	srv  *httptest.Server
 	deps Deps
+	st   *store.Store
 }
 
 func newEnv(t *testing.T, user, pass string, ui http.Handler) *env {
@@ -40,7 +41,7 @@ func newEnv(t *testing.T, user, pass string, ui http.Handler) *env {
 	deps := Deps{Printers: ps, Jobs: js, Bus: bus, AuthUser: user, AuthPass: pass, Variant: "latest"}
 	srv := httptest.NewServer(NewServer(deps, ui))
 	t.Cleanup(srv.Close)
-	return &env{srv: srv, deps: deps}
+	return &env{srv: srv, deps: deps, st: st}
 }
 
 func (e *env) do(t *testing.T, method, path, body string) (*http.Response, []byte) {
@@ -280,13 +281,6 @@ func TestJobsFilterProtocolInvalid(t *testing.T) {
 		assert.Equal(t, "bad_request", body["error"])
 		assert.Contains(t, body["message"], "protocol")
 	}
-}
-
-func TestRenderUnavailable(t *testing.T) {
-	e := newEnv(t, "", "", nil)
-	resp, b := e.do(t, "GET", "/api/v1/jobs/x/render/1", "")
-	assert.Equal(t, 409, resp.StatusCode)
-	assert.JSONEq(t, `{"error":"render_unavailable","variant":"latest"}`, string(b))
 }
 
 func TestWaitTimeout(t *testing.T) {

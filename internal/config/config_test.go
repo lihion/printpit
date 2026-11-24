@@ -82,3 +82,36 @@ func mustLoad(t *testing.T, l func(string) (string, bool)) Config {
 	require.NoError(t, err)
 	return c
 }
+
+func TestConfigRenderDefaults(t *testing.T) {
+	c := mustLoad(t, env(nil))
+	assert.Equal(t, 2, c.RenderWorkers)
+	assert.Equal(t, 30*time.Second, c.RenderTimeout)
+	assert.Equal(t, 200, c.RenderMaxPages)
+	assert.Equal(t, 150, c.RenderDPI)
+
+	c = mustLoad(t, env(map[string]string{
+		"PRINTPIT_RENDER_WORKERS":   "4",
+		"PRINTPIT_RENDER_TIMEOUT":   "1m",
+		"PRINTPIT_RENDER_MAX_PAGES": "10",
+		"PRINTPIT_RENDER_DPI":       "300",
+	}))
+	assert.Equal(t, 4, c.RenderWorkers)
+	assert.Equal(t, time.Minute, c.RenderTimeout)
+	assert.Equal(t, 10, c.RenderMaxPages)
+	assert.Equal(t, 300, c.RenderDPI)
+}
+
+func TestConfigRenderInvalid(t *testing.T) {
+	for key, values := range map[string][]string{
+		"PRINTPIT_RENDER_WORKERS":   {"0", "-1", "abc"},
+		"PRINTPIT_RENDER_TIMEOUT":   {"0", "0s", "-1s", "abc"},
+		"PRINTPIT_RENDER_MAX_PAGES": {"0", "-3", "x"},
+		"PRINTPIT_RENDER_DPI":       {"0", "-150", "1.5"},
+	} {
+		for _, v := range values {
+			_, err := Load(env(map[string]string{key: v}))
+			assert.ErrorContains(t, err, key, v)
+		}
+	}
+}

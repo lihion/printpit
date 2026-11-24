@@ -25,6 +25,7 @@ import (
 	"github.com/printpit/printpit/internal/mdns"
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/raw"
+	"github.com/printpit/printpit/internal/render"
 	"github.com/printpit/printpit/internal/services"
 	"github.com/printpit/printpit/internal/snmp"
 	"github.com/printpit/printpit/internal/store"
@@ -129,6 +130,15 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	if err := jobs.Init(ctx); err != nil {
 		return err
 	}
+	// File de rendu des aperçus ; les moteurs s'enregistrent dans le registre.
+	renderers := render.NewRegistry()
+	renderQueue := render.NewQueue(renderers, jobs, printers, st, render.QueueOptions{
+		Workers:  cfg.RenderWorkers,
+		Timeout:  cfg.RenderTimeout,
+		MaxPages: cfg.RenderMaxPages,
+		DPI:      cfg.RenderDPI,
+	}, logger)
+	jobs.SetRenderer(renderQueue)
 
 	// Certificat TLS : une erreur (fichiers fournis illisibles) est fatale au démarrage.
 	var tlsCfg *tls.Config
@@ -144,10 +154,16 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	rawMgr := raw.NewManager(printers, jobs, bus, cfg.RawIdleTimeout, logger)
 	var wg sync.WaitGroup
 	rawErr := make(chan error, 1)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		rawErr <- rawMgr.Run(runCtx)
+	}()
+	go func() {
+		defer wg.Done()
+		if e := renderQueue.Run(runCtx); e != nil {
+			logger.Error("file de rendu arrêtée", "erreur", e)
+		}
 	}()
 	go func() {
 		defer wg.Done()
