@@ -9,9 +9,6 @@ import (
 	"strings"
 
 	"github.com/boombuler/barcode"
-	"github.com/boombuler/barcode/code128"
-	"github.com/boombuler/barcode/code39"
-	"github.com/boombuler/barcode/ean"
 	"github.com/boombuler/barcode/qr"
 
 	"github.com/printpit/printpit/internal/render"
@@ -199,30 +196,25 @@ func textOp(cmd command) (_ op, valid bool, note string) {
 	}, true, note
 }
 
+// symbologies : types EPL de codes-barres linéaires pris en charge.
+var symbologies = map[string]render.Symbology{
+	"1":   render.Code128,
+	"1A":  render.Code128,
+	"1B":  render.Code128,
+	"1C":  render.Code128,
+	"3":   render.Code39,
+	"E30": render.EAN13,
+	"UA0": render.UPCA,
+}
+
 // encode1D encode les données d'un code-barres linéaire selon le type EPL ;
 // nil si le type est inconnu ou les données invalides.
 func encode1D(typ, data string) barcode.Barcode {
-	if data == "" || len(data) > maxData {
+	sym, ok := symbologies[strings.ToUpper(typ)]
+	if !ok {
 		return nil
 	}
-	var bc barcode.Barcode
-	var err error
-	switch strings.ToUpper(typ) {
-	case "1", "1A", "1B", "1C":
-		bc, err = code128.Encode(data)
-	case "3":
-		bc, err = code39.Encode(data, false, true)
-	case "E30":
-		bc, err = ean.Encode(data)
-	case "UA0":
-		bc, err = ean.Encode("0" + data) // UPC-A = EAN-13 précédé d'un zéro
-	default:
-		return nil
-	}
-	if err != nil {
-		return nil
-	}
-	return bc
+	return render.Encode1D(sym, data)
 }
 
 // barcodeOp : B x,y,rot,type,étroit,large,hauteur,B|N,"données".
@@ -268,22 +260,17 @@ func drawModules(t *xform, bc barcode.Barcode, u0, v0, mw, h int) {
 	b := bc.Bounds()
 	for x := b.Min.X; x < b.Max.X; x++ {
 		if b.Dy() == 1 {
-			if isDark(bc.At(x, 0)) {
+			if render.IsDark(bc.At(x, 0)) {
 				t.fill(u0+x*mw, v0, u0+(x+1)*mw, v0+h)
 			}
 			continue
 		}
 		for y := b.Min.Y; y < b.Max.Y; y++ {
-			if isDark(bc.At(x, y)) {
+			if render.IsDark(bc.At(x, y)) {
 				t.fill(u0+x*mw, v0+y*mw, u0+(x+1)*mw, v0+(y+1)*mw)
 			}
 		}
 	}
-}
-
-func isDark(c color.Color) bool {
-	r, g, b, _ := c.RGBA()
-	return r+g+b < 3*0x8000
 }
 
 // qrOp : b x,y,Q,options…,"données" (options : sN module, eL|M|Q|H correction).
@@ -320,10 +307,8 @@ func qrOp(cmd command) (op, bool) {
 	}
 	return func(c *canvas) {
 		var bc barcode.Barcode
-		if typ == "Q" && data != "" && len(data) <= maxData {
-			if b, err := qr.Encode(data, level, qr.Auto); err == nil {
-				bc = b
-			}
+		if typ == "Q" && len(data) <= maxData {
+			bc = render.EncodeQR(data, level)
 		}
 		if bc == nil {
 			hatched(c, x, y, 0, 100, 100, typ)

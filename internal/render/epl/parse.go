@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -22,9 +21,7 @@ const (
 	// restent loin des débordements d'entiers.
 	maxParam = 1 << 24
 	// maxData borne les données d'un code-barres.
-	maxData = 4096
-	// maxListed borne le nombre de noms cités dans l'avertissement.
-	maxListed = 20
+	maxData = render.MaxBarcodeData
 	// maxName borne la longueur d'un nom de commande recopié dans le message.
 	maxName = 16
 )
@@ -75,21 +72,9 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 	lbl := label{}
 	lbl.width, lbl.height = defaultSize(in, dpi)
 
-	// Listes plafonnées à maxListed noms (mémoire bornée) ; truncated mémorise
-	// qu'il y en avait davantage.
-	var ignored, adjusted []string
-	truncated := false
-	record := func(list *[]string, name string) {
-		if slices.Contains(*list, name) {
-			return
-		}
-		if len(*list) >= maxListed {
-			truncated = true
-			return
-		}
-		*list = append(*list, name)
-	}
-	ignore := func(name string) { record(&ignored, name) }
+	// Listes plafonnées (mémoire bornée), sans caractère non imprimable.
+	var ignored, adjusted render.NameList
+	ignore := ignored.Add
 	pages := 0
 	for line := range strings.SplitSeq(text, "\n") {
 		if err := ctx.Err(); err != nil {
@@ -130,7 +115,7 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 		default:
 			o, known, valid, note := buildOp(cmd)
 			if note != "" {
-				record(&adjusted, note)
+				adjusted.Add(note)
 			}
 			switch {
 			case !known:
@@ -146,20 +131,13 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 		return errors.New("EPL : aucune étiquette imprimée (commande P absente)")
 	}
 	var parts []string
-	if len(ignored) > 0 {
-		parts = append(parts, "commandes ignorées : "+strings.Join(ignored, ", "))
+	if !ignored.Empty() {
+		parts = append(parts, "commandes ignorées : "+ignored.Join())
 	}
-	if len(adjusted) > 0 {
-		parts = append(parts, "valeurs corrigées : "+strings.Join(adjusted, ", "))
+	if !adjusted.Empty() {
+		parts = append(parts, "valeurs corrigées : "+adjusted.Join())
 	}
-	if len(parts) == 0 {
-		return nil
-	}
-	msg := strings.Join(parts, " ; ")
-	if truncated {
-		msg += " …"
-	}
-	return &render.Warning{Msg: msg}
+	return render.NewWarning(ignored.Overflow() || adjusted.Overflow(), parts...)
 }
 
 // decodeText lit les octets comme de l'UTF-8, ou comme du Latin-1 à défaut.

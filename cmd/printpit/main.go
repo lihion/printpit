@@ -27,6 +27,7 @@ import (
 	"github.com/printpit/printpit/internal/raw"
 	"github.com/printpit/printpit/internal/render"
 	"github.com/printpit/printpit/internal/render/epl"
+	"github.com/printpit/printpit/internal/render/escpos"
 	"github.com/printpit/printpit/internal/render/raster"
 	"github.com/printpit/printpit/internal/render/zpl"
 	"github.com/printpit/printpit/internal/services"
@@ -139,6 +140,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	renderers.Register(printer.LangURF, raster.URF{})
 	renderers.Register(printer.LangZPL, zpl.Renderer{})
 	renderers.Register(printer.LangEPL, epl.Renderer{})
+	renderers.Register(printer.LangESCPOS, escpos.Renderer{})
 	renderQueue := render.NewQueue(renderers, jobs, printers, st, render.QueueOptions{
 		Workers:  cfg.RenderWorkers,
 		Timeout:  cfg.RenderTimeout,
