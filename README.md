@@ -5,9 +5,11 @@
 Printpit est une imprimante virtuelle qui capture les travaux d'impression, à la manière de
 [Mailpit](https://mailpit.axllent.org/) pour les e-mails. Votre application imprime vers Printpit
 comme vers une vraie imprimante ; vous inspectez ensuite les travaux reçus (langage détecté,
-taille, contenu brut) dans une interface web ou via une API REST, sans papier ni matériel.
+taille, contenu brut, aperçu des pages) dans une interface web ou via une API REST, sans papier ni
+matériel. Idéal pour développer et tester des applications qui impriment des étiquettes, des
+tickets de caisse ou des documents, en local comme en intégration continue.
 
-Fonctionnalités de cette version :
+Fonctionnalités :
 
 - imprimantes virtuelles sur le port RAW (JetDirect, TCP 9100 et suivants), en IPP/IPPS (port 631,
   conforme IPP Everywhere) et en LPD (port 515) ;
@@ -15,10 +17,30 @@ Fonctionnalités de cette version :
   macOS, Linux, iOS et Android voient les imprimantes sans configuration ;
 - agent SNMP en lecture seule (port 161/UDP) pour les outils de supervision et les assistants d'ajout ;
 - détection du langage reçu : PDF, PostScript, PCL, PWG Raster, URF, ZPL, EPL, ESC/POS, texte (sinon binaire) ;
-- interface web temps réel et API REST (attente d'un travail, simulation de pannes) ;
-- imprimantes déclarées dans l'interface, dans un fichier YAML ou par l'API ;
+- aperçus des pages : PDF, PWG Raster, URF, étiquettes ZPL et EPL, tickets ESC/POS (et PostScript,
+  PCL avec l'image `full`) ;
+- interface web temps réel et API REST : attente d'un travail dans un test, simulation de pannes
+  (hors ligne, plus de papier, lenteur, refus…) ;
+- imprimantes déclarées dans l'interface, dans un fichier YAML ou par l'API, à partir de modèles
+  prédéfinis (bureautique A4, Zebra, Epson TM-T88…) ;
 - image Docker minimale (binaire statique, base `scratch`, moins de 25 Mio) et image `full`
   (Ghostscript et GhostPCL) qui rend aussi PostScript, PCL et PDF côté serveur (voir [Images](#images)).
+
+## Sommaire
+
+- [Démarrage rapide](#démarrage-rapide)
+- [Imprimer vers Printpit](#imprimer-vers-printpit)
+- [Déclarer des imprimantes](#déclarer-des-imprimantes)
+- [Simuler une panne](#simuler-une-panne)
+- [Consulter les travaux (et les attendre dans un test)](#consulter-les-travaux-et-les-attendre-dans-un-test)
+- [Aperçus (rendu côté serveur)](#aperçus-rendu-côté-serveur)
+- [Référence de l'API](#référence-de-lapi)
+- [Exemples d'intégration : curl, PHP, Python, React](#exemples-dintégration)
+- [Configuration](#configuration) · [Ports](#ports) · [Protocoles réseau](#protocoles-réseau) ·
+  [Découverte](#découverte-mdns--dns-sd) · [Sécurité](#sécurité)
+- [Joindre Printpit depuis une autre stack Docker](#joindre-printpit-depuis-une-autre-stack-docker)
+- [Images](#images) · [Publication](#publication-docker-hub) · [Contribution](#contribution) ·
+  [Licence](#licence)
 
 ## Démarrage rapide
 
@@ -28,18 +50,40 @@ docker compose up -d --build
 ```
 
 L'interface est disponible sur <http://localhost:8631>. Le `compose.yaml` fourni déclare trois
-imprimantes (voir `printpit.example.yaml`) : une Zebra 4×6 sur le port 9100, un ticket 80 mm sur
-le port 9101 et « Bureau A4 » (bureautique couleur recto-verso) en IPP/IPPS et sur le port 9102.
+imprimantes (voir `printpit.example.yaml`) :
+
+| Imprimante | Slug | Accès |
+| --- | --- | --- |
+| Zebra 4×6 (étiquettes ZPL, 203 dpi) | `zebra-4x6` | RAW, port 9100 |
+| Epson TM-T88 80 mm (tickets ESC/POS) | `ticket-80` | RAW, port 9101 |
+| « Bureau A4 » (bureautique couleur recto-verso) | `bureau` | IPP/IPPS (631), LPD (515), RAW (9102) |
+
 Les postes du réseau local découvrent « Bureau A4 » d'eux-mêmes (voir [Découverte](#découverte-mdns--dns-sd)
 et la recette pas à pas dans [`docs/recette.md`](docs/recette.md)).
 
 Envoyer une étiquette de test :
 
 ```sh
-printf '^XA^FO50,50^ADN,36,20^FDBonjour^FS^XZ' | nc -q1 <hôte> 9100
+printf '^XA^FO50,50^ADN,36,20^FDBonjour^FS^XZ' | nc -q1 localhost 9100
 ```
 
-Le travail apparaît aussitôt dans l'interface, et sur `http://<hôte>:8631/api/v1/jobs`.
+Le travail apparaît aussitôt dans l'interface, et sur <http://localhost:8631/api/v1/jobs>.
+
+## Imprimer vers Printpit
+
+Votre application imprime vers Printpit exactement comme vers le matériel réel : seule l'adresse
+change (par variable d'environnement ou fichier de configuration de l'application).
+
+| Protocole | Adresse | Exemple |
+| --- | --- | --- |
+| RAW / JetDirect | `<hôte>:<port de l'imprimante>` | `nc -q1 <hôte> 9100 < etiquette.zpl` |
+| IPP | `ipp://<hôte>:631/ipp/print/<slug>` | `ipptool -tf doc.pdf ipp://<hôte>:631/ipp/print/bureau print-job.test`, ou ajout d'une imprimante IPP Everywhere sur le poste |
+| IPPS | `ipps://<hôte>:631/ipp/print/<slug>` | même chemin, en TLS (certificat auto-signé par défaut) |
+| LPD | file `<slug>` sur `<hôte>:515` | `lpr -H <hôte> -P bureau doc.pdf` |
+
+En RAW, un travail correspond à une connexion : il se termine à la fermeture du socket (ou après
+`PRINTPIT_RAW_IDLE_TIMEOUT` d'inactivité). Les requêtes d'état des pilotes (`~HS` en ZPL,
+`DLE EOT` en ESC/POS) reçoivent une réponse réaliste.
 
 ## Déclarer des imprimantes
 
@@ -219,10 +263,672 @@ Limites connues :
 - Un document ZPL de plus de 1 Mio est analysé par blocs d'environ 1 Mio coupés après un `^XZ`
   littéral : un changement de caractère de commande (`^CC`, `^CT`) est perdu au-delà du premier
   bloc, et les étiquettes suivantes peuvent être mal rendues.
-- Le texte EPL et ESC/POS est dessiné avec la police Go Mono : une approximation des polices
-  résidentes des imprimantes, pas une reproduction exacte.
+- Le texte EPL et ESC/POS est dessiné avec la police Go Mono, et la police ZPL « 0 » avec une
+  dérivée libre de Roboto Condensed : des approximations des polices résidentes des imprimantes,
+  pas une reproduction exacte.
 - Dans l'image `full`, un PDF dont le rendu Ghostscript échoue peut encore être affiché par pdf.js
   dans l'interface (bouton « Afficher avec le navigateur »).
+
+## Référence de l'API
+
+Base : `http://<hôte>:8631/api/v1`. Réponses en JSON (UTF-8), sauf `/raw`, `/render` et `/events`.
+
+### Conventions
+
+- **Corps des requêtes** : `POST` et `PUT` exigent `Content-Type: application/json` (sinon `415`) ;
+  cette règle protège l'API contre les requêtes intersites (CSRF).
+- **Authentification** : si `PRINTPIT_UI_AUTH` est défini, toute requête (sauf `/api/v1/health`)
+  porte une authentification HTTP Basic (`curl -u utilisateur:motdepasse …`) ; sinon `401`.
+- **CORS** : l'API n'envoie pas d'en-têtes CORS. Une application web servie depuis une autre origine
+  passe par un relais (proxy) de même origine : voir l'[exemple React](#react).
+- **Dates** : RFC 3339 en UTC (`2026-11-24T07:43:23.943Z`) ; les fractions de seconde sont acceptées.
+- **Erreurs** : corps `{"error": "<code>", "message": "<détail en français>"}` :
+
+| HTTP | `error` | Cas |
+| --- | --- | --- |
+| 400 | `bad_request` | paramètre ou corps JSON invalide |
+| 400 | `validation` | imprimante incohérente (tous les problèmes listés dans `message`) |
+| 401 | `unauthorized` | authentification absente ou incorrecte |
+| 404 | `not_found` | imprimante, travail, page ou route inconnus |
+| 408 | `timeout` | `jobs/wait` : aucun travail dans le délai |
+| 409 | `conflict` | slug ou port RAW déjà utilisé |
+| 409 | `read_only` | imprimante déclarée dans le fichier YAML (seules les pannes sont pilotables) |
+| 409 | `render_pending`, `render_unavailable` | aperçu pas encore prêt, ou impossible dans cette variante |
+| 415 | `unsupported_media_type` | `POST` / `PUT` sans `Content-Type: application/json` |
+| 422 | `render_failed` | rendu de l'aperçu échoué |
+| 500 | `internal` | erreur interne (voir les logs) |
+
+### Points d'entrée
+
+| Méthode et chemin | Rôle | Réponse |
+| --- | --- | --- |
+| `GET /health` | état de santé, sans authentification | `{"status":"ok","variant":"latest"}` |
+| `GET /services` | état des services réseau (IPP, LPD, SNMP, mDNS) | voir [Protocoles réseau](#protocoles-réseau) |
+| `GET /presets` | modèles d'imprimantes prédéfinis | `[{"id","label","printer"}]` |
+| `GET /printers` | imprimantes, triées par slug | `[Printer]` |
+| `POST /printers` | créer (champs de `Printer`, plus `preset` optionnel) | `201 Printer` |
+| `GET /printers/{slug}` | détail | `Printer` |
+| `PUT /printers/{slug}` | remplacer (document complet, ex. obtenu par `GET`) | `Printer` |
+| `DELETE /printers/{slug}` | supprimer | `204` |
+| `PUT /printers/{slug}/fault` | simuler une panne (`Fault`) | `Printer` |
+| `DELETE /printers/{slug}/fault` | lever la panne | `Printer` |
+| `GET /jobs` | liste filtrée et paginée, du plus récent au plus ancien | `{"total": n, "jobs": [Job]}` |
+| `DELETE /jobs` | effacer tous les travaux | `204` |
+| `GET /jobs/wait` | attendre le prochain travail | `Job`, ou `408` |
+| `GET /jobs/{id}` | détail | `Job` |
+| `DELETE /jobs/{id}` | supprimer | `204` |
+| `GET /jobs/{id}/raw` | données brutes, en flux (`?download=1` : pièce jointe `<numéro>.<ext>`) | octets |
+| `GET /jobs/{id}/render/{page}` | aperçu PNG de la page (≥ 1) | `image/png` (voir [Aperçus](#aperçus-rendu-côté-serveur)) |
+| `GET /events` | flux temps réel (Server-Sent Events) | `text/event-stream` |
+
+**Paramètres de `GET /jobs`** : `printer` (slug), `language`, `status`, `protocol` (`raw`, `ipp`,
+`ipps`, `lpd`), `since` / `until` (date de réception), `limit` (défaut 50, maximum 500 ; `0` vaut
+500), `offset`.
+
+**Paramètres de `GET /jobs/wait`** : `printer`, `language`, `status` ; `timeout` (durée Go : `500ms`,
+`30s`, `2m` ; défaut 30 s, plafonné à 120 s) ; `since` (défaut : l'instant de l'appel). La réponse
+est le premier travail reçu après `since` qui correspond aux filtres, y compris s'il est arrivé
+avant l'appel : notez `since` **avant** d'imprimer, comme dans les exemples ci-dessous. Si
+l'application et Printpit tournent sur des machines différentes, leurs horloges doivent être
+synchronisées (NTP).
+
+### Objets
+
+**Job** (travail capturé) :
+
+| Champ | Type | Description |
+| --- | --- | --- |
+| `id` | texte | identifiant (ULID) |
+| `number` | entier | numéro croissant (`job-id` IPP, numéro LPD, numéro affiché dans l'IHM) |
+| `printer` | texte | slug de l'imprimante |
+| `protocol` | texte | `raw`, `ipp`, `ipps` ou `lpd` |
+| `client` | texte | adresse IP du poste émetteur |
+| `language` | texte | langage détecté : `pdf`, `postscript`, `pcl`, `pwg-raster`, `urf`, `zpl`, `epl`, `escpos`, `text`, `binary` |
+| `declaredFormat` | texte | format annoncé par le client (IPP `document-format`, LPD), s'il y en a un |
+| `size` | entier | taille en octets |
+| `truncated` | booléen | travail coupé à `PRINTPIT_MAX_JOB_SIZE` |
+| `pages` | entier | pages ou étiquettes (`0` : inconnu) |
+| `status` | texte | `completed`, `held` (retenu par une panne), `rejected` ou `canceled` |
+| `reason` | texte | motif d'un refus ou d'une retenue |
+| `attributes` | objet | attributs reçus (IPP : `job-name`, `copies`, `sides`, `media`… ; LPD : fichier de contrôle) |
+| `renderable`, `renderStatus`, `renderError` | | état de l'aperçu (voir [Aperçus](#aperçus-rendu-côté-serveur)) |
+| `receivedAt`, `completedAt` | date | réception, fin de réception |
+
+**Printer** (imprimante virtuelle) :
+
+| Champ | Type | Description |
+| --- | --- | --- |
+| `slug` | texte | identifiant (`[a-z0-9][a-z0-9-]{0,62}`), file LPD et chemin IPP |
+| `name`, `make`, `model`, `location` | texte | nom affiché, fabricant et modèle annoncés (IPP, mDNS, SNMP), emplacement |
+| `uuid` | texte | identifiant stable (annoncé en IPP et mDNS) |
+| `origin` | texte | `ui` (IHM ou API, modifiable) ou `config` (fichier YAML, lecture seule) |
+| `kind` | texte | `document`, `label` ou `receipt` |
+| `raw` | objet | `{"enabled": bool, "port": 1024-65535}` |
+| `ipp`, `lpd` | objet | `{"enabled": bool}` |
+| `mdns` | booléen | annonce sur le réseau local |
+| `languages` | liste | langages acceptés (voir `Job.language`) |
+| `media`, `defaultMedia` | liste, texte | supports `{"name","widthMm","heightMm"}` (`heightMm` 0 : rouleau continu) et support par défaut |
+| `resolutions` | liste | résolutions en dpi |
+| `color`, `duplex` | booléen | couleur, recto-verso |
+| `fault` | objet ou `null` | panne en cours (`Fault`) |
+| `listener` | objet | lecture seule : état du port RAW `{"listening","addr","statusQueries"}` (ignoré en `PUT`) |
+
+**Fault** (panne simulée) : `{"type": "offline" | "slow" | "media-empty" | "door-open" | "paused" | "reject" | "http-500", "once": bool, "delayMs": n, "ippStatus": "…"}`.
+`delayMs` est requis pour `slow` ; `ippStatus` (statut IPP renvoyé par `reject`, défaut
+`server-error-busy`) est optionnel. Effets détaillés : [Simuler une panne](#simuler-une-panne).
+
+### Événements temps réel (`GET /events`)
+
+Flux SSE (`event:` puis `data:` en JSON), avec un commentaire `: ping` périodique pour garder la
+connexion ouverte. Un abonné trop lent peut perdre des événements : rechargez la liste après une
+reconnexion.
+
+| `event` | `data` |
+| --- | --- |
+| `job.created`, `job.updated` | `Job` complet (`job.updated` : changement de statut, fin de rendu…) |
+| `job.deleted` | `id` du travail |
+| `jobs.cleared` | `null` (tous les travaux effacés) |
+| `printer.created`, `printer.updated` | `Printer` |
+| `printer.deleted`, `printer.identified` | slug (`printer.identified` : opération IPP Identify-Printer reçue) |
+
+```sh
+curl -N http://localhost:8631/api/v1/events
+# event: job.created
+# data: {"id":"01M87E49WJ85AZTVYTP491MJD7","number":127,"printer":"zebra-4x6","protocol":"raw",…}
+```
+
+## Exemples d'intégration
+
+Ces exemples s'appuient sur l'imprimante `zebra-4x6` du `compose.yaml` fourni (port RAW 9100) et
+sur Printpit joignable en `localhost:8631`. Le principe est toujours le même :
+
+1. noter l'instant `since` ;
+2. faire imprimer le code testé (ici, un envoi direct sur le port RAW) ;
+3. attendre le travail avec `GET /jobs/wait?since=…` ;
+4. vérifier le travail : statut, langage, contenu brut, aperçu.
+
+### curl
+
+Test de bout en bout en shell (dépendances : `curl`, `jq`, `nc`) :
+
+```sh
+set -eu
+API=http://localhost:8631/api/v1
+
+# 1. Noter l'instant AVANT d'imprimer, pour ne pas rater le travail
+t0=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+
+# 2. Imprimer (ici une étiquette ZPL sur le port RAW de la Zebra)
+printf '^XA^FO50,50^A0N,50,50^FDColis 42^FS^XZ' | nc -q1 localhost 9100
+
+# 3. Attendre le travail (échec curl -f si 408 : aucun travail dans le délai)
+job=$(curl -sf "$API/jobs/wait?printer=zebra-4x6&language=zpl&timeout=10s&since=$t0")
+id=$(echo "$job" | jq -r .id)
+echo "$job" | jq '{number, language, size, status}'
+
+# 4. Vérifier le contenu brut
+curl -sf "$API/jobs/$id/raw" | grep -q 'Colis 42'
+
+# 5. Attendre la fin du rendu puis récupérer l'aperçu de la première étiquette
+until [ "$(curl -sf "$API/jobs/$id" | jq -r .renderStatus)" != pending ]; do sleep 0.2; done
+curl -sf "$API/jobs/$id/render/1" -o etiquette.png
+```
+
+Autres opérations courantes :
+
+```sh
+API=http://localhost:8631/api/v1
+
+# Travaux ZPL de la Zebra reçus depuis une date, 20 par page
+curl -s "$API/jobs?printer=zebra-4x6&language=zpl&since=2026-11-24T00:00:00Z&limit=20&offset=0" | jq '.total, .jobs[].number'
+
+# Télécharger le brut sous son nom (ex. 127.zpl)
+curl -sOJ "$API/jobs/<id>/raw?download=1"
+
+# Modifier une imprimante créée par l'API ou l'IHM : GET, modification, PUT du document complet
+curl -s "$API/printers/caisse" | jq '.location = "Comptoir"' \
+  | curl -s -X PUT "$API/printers/caisse" -H 'Content-Type: application/json' -d @-
+
+# Panne « plus de papier » : les travaux suivants sont reçus mais retenus (status « held »)
+curl -s -X PUT "$API/printers/zebra-4x6/fault" -H 'Content-Type: application/json' -d '{"type":"media-empty","once":false}'
+curl -s -X DELETE "$API/printers/zebra-4x6/fault"   # la levée libère les travaux retenus
+
+# Avec authentification (PRINTPIT_UI_AUTH=admin:secret)
+curl -s -u admin:secret "$API/jobs"
+
+# Remise à zéro entre deux tests
+curl -s -X DELETE "$API/jobs"
+```
+
+### PHP
+
+Client sans dépendance (extension `curl`), à placer par exemple dans `tests/PrintpitClient.php` :
+
+```php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Client minimal de l'API Printpit (extension curl, aucune dépendance).
+ */
+final class PrintpitClient
+{
+    public function __construct(
+        private readonly string $baseUrl = 'http://localhost:8631',
+        private readonly ?string $auth = null, // « utilisateur:motdepasse » si PRINTPIT_UI_AUTH est défini
+    ) {
+    }
+
+    /**
+     * Attend le prochain travail correspondant aux filtres (printer, language, status).
+     * Renvoie null si aucun travail n'arrive dans le délai (réponse 408).
+     */
+    public function waitJob(array $filters = [], string $timeout = '30s', ?\DateTimeInterface $since = null): ?array
+    {
+        $query = $filters + ['timeout' => $timeout];
+        if ($since !== null) {
+            $query['since'] = \DateTimeImmutable::createFromInterface($since)
+                ->setTimezone(new \DateTimeZone('UTC'))
+                ->format('Y-m-d\TH:i:s.u\Z');
+        }
+        [$status, $body] = $this->request('GET', '/api/v1/jobs/wait?' . http_build_query($query));
+
+        return $status === 408 ? null : $this->decode($status, $body);
+    }
+
+    /** Liste paginée : ['total' => int, 'jobs' => array]. */
+    public function jobs(array $filters = []): array
+    {
+        return $this->decode(...$this->request('GET', '/api/v1/jobs?' . http_build_query($filters)));
+    }
+
+    public function job(string $id): array
+    {
+        return $this->decode(...$this->request('GET', '/api/v1/jobs/' . rawurlencode($id)));
+    }
+
+    /** Données brutes du travail, telles que reçues. */
+    public function raw(string $id): string
+    {
+        [$status, $body] = $this->request('GET', '/api/v1/jobs/' . rawurlencode($id) . '/raw');
+        $this->decode($status, $status === 200 ? 'null' : $body);
+
+        return $body;
+    }
+
+    /** Aperçu PNG d'une page, une fois le rendu terminé (null : pas de rendu serveur). */
+    public function renderPng(string $id, int $page = 1, float $timeoutSeconds = 30.0): ?string
+    {
+        $deadline = microtime(true) + $timeoutSeconds;
+        do {
+            $job = $this->job($id);
+            if ($job['renderStatus'] === 'none') {
+                return null;
+            }
+            if ($job['renderStatus'] === 'failed') {
+                throw new \RuntimeException('Rendu échoué : ' . ($job['renderError'] ?? ''));
+            }
+            if ($job['renderStatus'] === 'done') {
+                [$status, $body] = $this->request('GET', sprintf('/api/v1/jobs/%s/render/%d', rawurlencode($id), $page));
+                $this->decode($status, $status === 200 ? 'null' : $body);
+
+                return $body;
+            }
+            usleep(200_000);
+        } while (microtime(true) < $deadline);
+
+        throw new \RuntimeException('Rendu toujours en cours après ' . $timeoutSeconds . ' s');
+    }
+
+    /** Simule une panne : offline, slow, media-empty, door-open, paused, reject, http-500. */
+    public function setFault(string $printer, string $type, bool $once = false, ?int $delayMs = null): array
+    {
+        $fault = [
+            'type' => $type,
+            'once' => $once,
+        ];
+        if ($delayMs !== null) {
+            $fault['delayMs'] = $delayMs;
+        }
+
+        return $this->decode(...$this->request('PUT', '/api/v1/printers/' . rawurlencode($printer) . '/fault', $fault));
+    }
+
+    public function clearFault(string $printer): array
+    {
+        return $this->decode(...$this->request('DELETE', '/api/v1/printers/' . rawurlencode($printer) . '/fault'));
+    }
+
+    public function deleteAllJobs(): void
+    {
+        $this->decode(...$this->request('DELETE', '/api/v1/jobs'));
+    }
+
+    /** @return array{int, string} code HTTP et corps */
+    private function request(string $method, string $path, ?array $json = null): array
+    {
+        $ch = curl_init($this->baseUrl . $path);
+        $options = [
+            CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 130, // jobs/wait peut durer jusqu'à 120 s
+        ];
+        if ($json !== null) {
+            $options[CURLOPT_POSTFIELDS] = json_encode($json, JSON_THROW_ON_ERROR);
+            $options[CURLOPT_HTTPHEADER] = ['Content-Type: application/json'];
+        }
+        if ($this->auth !== null) {
+            $options[CURLOPT_USERPWD] = $this->auth;
+        }
+        curl_setopt_array($ch, $options);
+        $body = curl_exec($ch);
+        if ($body === false) {
+            throw new \RuntimeException('Printpit injoignable : ' . curl_error($ch));
+        }
+
+        return [curl_getinfo($ch, CURLINFO_RESPONSE_CODE), $body];
+    }
+
+    private function decode(int $status, string $body): mixed
+    {
+        if ($status === 204) {
+            return null;
+        }
+        $data = json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+        if ($status >= 400) {
+            throw new \RuntimeException(sprintf('Printpit %d %s : %s', $status, $data['error'] ?? '?', $data['message'] ?? ''));
+        }
+
+        return $data;
+    }
+}
+```
+
+Test PHPUnit : l'étiquette est bien imprimée, et une imprimante hors ligne est détectée.
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/PrintpitClient.php';
+
+final class ShippingLabelTest extends TestCase
+{
+    private PrintpitClient $printpit;
+
+    protected function setUp(): void
+    {
+        $this->printpit = new PrintpitClient(getenv('PRINTPIT_URL') ?: 'http://localhost:8631');
+    }
+
+    public function testLabelIsPrinted(): void
+    {
+        $since = new \DateTimeImmutable();
+
+        // Code applicatif testé : ici, un envoi direct sur le port RAW de la Zebra.
+        $socket = stream_socket_client('tcp://localhost:9100', $errno, $errstr, 5);
+        fwrite($socket, '^XA^FO50,50^A0N,50,50^FDColis 42^FS^XZ');
+        fclose($socket);
+
+        $job = $this->printpit->waitJob(
+            [
+                'printer' => 'zebra-4x6',
+                'language' => 'zpl',
+            ],
+            '10s',
+            $since,
+        );
+
+        self::assertNotNull($job, 'aucune étiquette reçue');
+        self::assertSame('completed', $job['status']);
+        self::assertStringContainsString('Colis 42', $this->printpit->raw($job['id']));
+        self::assertStringStartsWith("\x89PNG", $this->printpit->renderPng($job['id']));
+    }
+
+    public function testOfflinePrinterIsReported(): void
+    {
+        $this->printpit->setFault('zebra-4x6', 'offline');
+        try {
+            usleep(300_000); // le temps que le port se ferme
+            $socket = @stream_socket_client('tcp://localhost:9100', $errno, $errstr, 2);
+            self::assertFalse($socket, 'la connexion aurait dû être refusée');
+        } finally {
+            $this->printpit->clearFault('zebra-4x6');
+        }
+    }
+}
+```
+
+```sh
+PRINTPIT_URL=http://localhost:8631 vendor/bin/phpunit tests
+```
+
+### Python
+
+Client avec [`requests`](https://requests.readthedocs.io/) (`pip install requests`), par exemple
+`printpit.py` :
+
+```python
+"""Client minimal de l'API Printpit (dépendance : requests)."""
+import json
+import time
+from datetime import timezone
+
+import requests
+
+
+class PrintpitError(RuntimeError):
+    pass
+
+
+class Printpit:
+    def __init__(self, base_url="http://localhost:8631", auth=None):
+        self.base = base_url.rstrip("/") + "/api/v1"
+        self.http = requests.Session()
+        self.http.auth = auth  # ("utilisateur", "motdepasse") si PRINTPIT_UI_AUTH est défini
+
+    def _call(self, method, path, allow=(), **kwargs):
+        # jobs/wait peut durer jusqu'à 120 s : délai client par défaut au-delà.
+        kwargs.setdefault("timeout", 130)
+        r = self.http.request(method, self.base + path, **kwargs)
+        if r.status_code >= 400 and r.status_code not in allow:
+            try:
+                err = r.json()
+            except ValueError:
+                err = {}
+            raise PrintpitError(f"{r.status_code} {err.get('error', '?')} : {err.get('message', '')}")
+        return r
+
+    def wait_job(self, since=None, timeout="30s", **filters):
+        """Attend le prochain travail (filtres : printer, language, status). None si délai dépassé."""
+        params = {**filters, "timeout": timeout}
+        if since is not None:
+            params["since"] = since.astimezone(timezone.utc).isoformat()
+        r = self._call("GET", "/jobs/wait", params=params, allow=(408,))
+        return None if r.status_code == 408 else r.json()
+
+    def jobs(self, **filters):
+        return self._call("GET", "/jobs", params=filters).json()
+
+    def job(self, job_id):
+        return self._call("GET", f"/jobs/{job_id}").json()
+
+    def raw(self, job_id):
+        return self._call("GET", f"/jobs/{job_id}/raw").content
+
+    def render_png(self, job_id, page=1, timeout=30):
+        """Aperçu PNG d'une page une fois le rendu terminé (None : pas de rendu serveur)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            job = self.job(job_id)
+            if job["renderStatus"] == "none":
+                return None
+            if job["renderStatus"] == "failed":
+                raise PrintpitError(f"rendu échoué : {job.get('renderError', '')}")
+            if job["renderStatus"] == "done":
+                return self._call("GET", f"/jobs/{job_id}/render/{page}").content
+            time.sleep(0.2)
+        raise TimeoutError("rendu toujours en cours")
+
+    def set_fault(self, printer, type, once=False, delay_ms=None):
+        fault = {"type": type, "once": once}
+        if delay_ms is not None:
+            fault["delayMs"] = delay_ms
+        return self._call("PUT", f"/printers/{printer}/fault", json=fault).json()
+
+    def clear_fault(self, printer):
+        return self._call("DELETE", f"/printers/{printer}/fault").json()
+
+    def delete_all_jobs(self):
+        self._call("DELETE", "/jobs")
+
+    def events(self):
+        """Flux temps réel : génère des couples (type, données)."""
+        with self._call("GET", "/events", stream=True, timeout=None) as r:
+            event = None
+            for line in r.iter_lines(decode_unicode=True):
+                if line.startswith("event: "):
+                    event = line[7:]
+                elif line.startswith("data: ") and event:
+                    yield event, json.loads(line[6:])
+                    event = None
+```
+
+Test [pytest](https://pytest.org/) (`pip install pytest`, puis `pytest`) :
+
+```python
+import socket
+import time
+from datetime import datetime, timezone
+
+import pytest
+
+from printpit import Printpit
+
+
+@pytest.fixture
+def printpit():
+    return Printpit("http://localhost:8631")
+
+
+def print_label(zpl, host="localhost", port=9100):
+    """Code applicatif : envoi sur le port RAW (JetDirect) de l'imprimante."""
+    with socket.create_connection((host, port), timeout=5) as s:
+        s.sendall(zpl.encode())
+
+
+def test_label_is_printed(printpit):
+    since = datetime.now(timezone.utc)
+    print_label("^XA^FO50,50^A0N,50,50^FDColis 42^FS^XZ")
+
+    job = printpit.wait_job(since=since, timeout="10s", printer="zebra-4x6", language="zpl")
+
+    assert job is not None, "aucune étiquette reçue"
+    assert job["status"] == "completed"
+    assert b"Colis 42" in printpit.raw(job["id"])
+    assert printpit.render_png(job["id"]).startswith(b"\x89PNG")
+
+
+def test_offline_printer_is_reported(printpit):
+    printpit.set_fault("zebra-4x6", "offline")
+    try:
+        time.sleep(0.3)  # le temps que le port se ferme
+        with pytest.raises(ConnectionRefusedError):
+            print_label("^XA^XZ")
+    finally:
+        printpit.clear_fault("zebra-4x6")
+```
+
+Suivre les travaux en direct :
+
+```python
+from printpit import Printpit
+
+for event, data in Printpit().events():
+    if event == "job.created":
+        print(f"n°{data['number']} {data['printer']} {data['language']} {data['size']} o")
+```
+
+### React
+
+Tableau de bord des travaux, mis à jour en direct par le flux SSE, avec aperçu de la première
+page, téléchargement du brut et boutons de panne. L'API n'envoyant pas d'en-têtes CORS, le
+serveur de développement relaie `/api` vers Printpit (même origine pour `fetch`, `EventSource` et
+les images). En production, configurez le même relais dans votre serveur web (nginx, Caddy…).
+
+`vite.config.js` :
+
+```js
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    // L'API Printpit n'envoie pas d'en-têtes CORS : le serveur de dev la relaie
+    // pour que l'application et l'API partagent la même origine.
+    proxy: { "/api": "http://localhost:8631" },
+  },
+});
+```
+
+`src/PrintpitJobs.jsx` :
+
+```jsx
+import { useEffect, useState } from "react";
+
+const API = "/api/v1"; // relayé vers Printpit par le serveur de dev (voir vite.config.js)
+
+export default function PrintpitJobs({ printer, limit = 20 }) {
+  const [jobs, setJobs] = useState([]);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (printer) params.set("printer", printer);
+
+    fetch(`${API}/jobs?${params}`, { signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((data) => setJobs(data.jobs))
+      .catch((e) => e.name !== "AbortError" && setError(e.message));
+
+    // Flux temps réel : chaque événement porte le travail complet (ou son id).
+    const es = new EventSource(`${API}/events`);
+    const mine = (job) => !printer || job.printer === printer;
+    es.addEventListener("job.created", (e) => {
+      const job = JSON.parse(e.data);
+      if (mine(job)) setJobs((list) => [job, ...list].slice(0, limit));
+    });
+    es.addEventListener("job.updated", (e) => {
+      const job = JSON.parse(e.data);
+      setJobs((list) => list.map((j) => (j.id === job.id ? job : j)));
+    });
+    es.addEventListener("job.deleted", (e) => {
+      const id = JSON.parse(e.data);
+      setJobs((list) => list.filter((j) => j.id !== id));
+    });
+    es.addEventListener("jobs.cleared", () => setJobs([]));
+
+    return () => {
+      ctrl.abort();
+      es.close();
+    };
+  }, [printer, limit]);
+
+  const setFault = (type) =>
+    fetch(`${API}/printers/${printer}/fault`, type
+      ? { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type, once: false }) }
+      : { method: "DELETE" });
+
+  if (error) return <p role="alert">Printpit injoignable : {error}</p>;
+
+  return (
+    <section>
+      {printer && (
+        <p>
+          <button onClick={() => setFault("media-empty")}>Simuler « plus de papier »</button>{" "}
+          <button onClick={() => setFault(null)}>Lever la panne</button>
+        </p>
+      )}
+      <table>
+        <thead>
+          <tr><th>N°</th><th>Imprimante</th><th>Langage</th><th>Statut</th><th>Aperçu</th><th /></tr>
+        </thead>
+        <tbody>
+          {jobs.map((job) => (
+            <tr key={job.id}>
+              <td>{job.number}</td>
+              <td>{job.printer}</td>
+              <td>{job.language}</td>
+              <td>{job.status}</td>
+              <td>
+                {job.renderStatus === "done" ? (
+                  <img src={`${API}/jobs/${job.id}/render/1`} alt={`Page 1 du travail ${job.number}`} height={120} />
+                ) : (
+                  job.renderStatus
+                )}
+              </td>
+              <td><a href={`${API}/jobs/${job.id}/raw?download=1`}>Brut</a></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+```
+
+```jsx
+<PrintpitJobs printer="zebra-4x6" />
+```
+
+Avec `PRINTPIT_UI_AUTH`, faites ajouter l'en-tête `Authorization` par le relais : `EventSource`
+ne permet pas d'envoyer d'en-têtes.
 
 ## Configuration
 
@@ -414,8 +1120,8 @@ découverte automatique (mDNS) n'y fonctionne pas.
 
 | Tag | Base | Taille (système de fichiers / compressée) | Rendus côté serveur |
 | --- | --- | --- | --- |
-| `latest` | `scratch` (binaire statique) | 18,3 Mo / 8,3 Mo | PWG Raster, URF, ZPL, EPL, ESC/POS ; PDF affiché par pdf.js dans l'interface ; PostScript et PCL capturés sans aperçu |
-| `full` | Alpine 3.24 + Ghostscript et GhostPCL 10.08.0 | 67,2 Mo / 35,0 Mo | Tout ce que rend `latest`, plus PostScript, PDF (Ghostscript) et PCL (GhostPCL) |
+| `latest` | `scratch` (binaire statique) | 18,5 Mo / 8,3 Mo | PWG Raster, URF, ZPL, EPL, ESC/POS ; PDF affiché par pdf.js dans l'interface ; PostScript et PCL capturés sans aperçu |
+| `full` | Alpine 3.24 + Ghostscript et GhostPCL 10.08.0 | 67,6 Mo / 35,1 Mo | Tout ce que rend `latest`, plus PostScript, PDF (Ghostscript) et PCL (GhostPCL) |
 
 Tailles mesurées sur le système de fichiers dépaqueté (`docker export`) et sur l'archive
 `docker save`. Les deux images ont le même binaire, les mêmes ports, volume, utilisateur (65532)
