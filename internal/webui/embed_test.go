@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"testing/fstest"
 
@@ -142,4 +143,49 @@ func TestHandlerPlainAssetAndFallbackUnchanged(t *testing.T) {
 		assert.Equal(t, "no-cache", rec.Header().Get("Cache-Control"), p)
 		assert.Empty(t, rec.Header().Get("Content-Encoding"), p)
 	}
+}
+
+func TestHandlerAssetCacheHeaders(t *testing.T) {
+	h := handler(precompressedFS(t))
+	for _, c := range []struct{ path, ae string }{
+		{"/assets/index-abc.js", "gzip"},
+		{"/assets/index-abc.css", "gzip"},
+		{"/assets/index-abc.css", ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, c.path, nil)
+		if c.ae != "" {
+			req.Header.Set("Accept-Encoding", c.ae)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, c.path)
+		assert.Equal(t, "public, max-age=31536000, immutable", rec.Header().Get("Cache-Control"), c.path)
+	}
+	// La page d'entrée reste en no-cache.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/absent.js", nil))
+	assert.Equal(t, "no-cache", rec.Header().Get("Cache-Control"))
+}
+
+func TestHandlerCompressedIgnoresRange(t *testing.T) {
+	fsys := precompressedFS(t)
+	req := httptest.NewRequest(http.MethodGet, "/assets/index-abc.css", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("Range", "bytes=0-3")
+	req.Header.Set("If-Range", "x")
+	rec := httptest.NewRecorder()
+	handler(fsys).ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, rec.Header().Get("Accept-Ranges"))
+	assert.Equal(t, "gzip", rec.Header().Get("Content-Encoding"))
+	assert.Equal(t, strconv.Itoa(len(fsys["assets/index-abc.css.gz"].Data)), rec.Header().Get("Content-Length"))
+	assert.Equal(t, fsys["assets/index-abc.css.gz"].Data, rec.Body.Bytes())
+
+	// HEAD : en-têtes sans corps.
+	req = httptest.NewRequest(http.MethodHead, "/assets/index-abc.css", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec = httptest.NewRecorder()
+	handler(fsys).ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, rec.Body.Bytes())
 }

@@ -22,20 +22,40 @@
   );
 
   // --- Aperçus PNG du serveur ---
-  // Le serveur peut avoir rendu moins de pages que le travail n'en compte
-  // (limite PRINTPIT_RENDER_MAX_PAGES) : une image absente borne la liste.
+  // La liste est bornée par job.pages. Le serveur peut avoir rendu moins de
+  // pages que le travail n'en compte (limite PRINTPIT_RENDER_MAX_PAGES) : une
+  // page en 404 borne alors la liste. Toute autre erreur (réseau, serveur)
+  // n'affecte que la page concernée, qui propose « Réessayer ».
   let pngMissingFrom = $state(Infinity);
   let pngShown = $state(BATCH);
+  let pngErrors = $state({}); // n → message d'erreur
+  let pngRetry = $state({}); // n → nombre d'essais (contourne le cache)
   const pngCount = $derived(Math.min(pageCount(job), pngMissingFrom - 1));
-  function onPngError(n) {
-    if (n < pngMissingFrom) pngMissingFrom = n;
+  const pngSrc = (n) => api.renderUrl(job.id, n) + (pngRetry[n] ? `?essai=${pngRetry[n]}` : '');
+  async function onPngError(n) {
+    let status = 0;
+    try {
+      status = (await fetch(api.renderUrl(job.id, n), { cache: 'no-store' })).status;
+    } catch {
+      /* réseau indisponible : status 0 */
+    }
+    if (status === 404) {
+      if (n < pngMissingFrom) pngMissingFrom = n;
+      return;
+    }
+    pngErrors[n] = status ? `Chargement de la page impossible (HTTP ${status}).` : 'Chargement de la page impossible (réseau).';
+  }
+  function retryPng(n) {
+    delete pngErrors[n];
+    pngRetry[n] = (pngRetry[n] ?? 0) + 1;
   }
 
   // --- PDF par pdf.js ---
   let pdfDoc = $state.raw(null);
   let pdfPages = $state(0);
   let pdfShown = $state(BATCH);
-  let pdfError = $state('');
+  let pdfError = $state(''); // échec d'ouverture du document seulement
+  let pdfPageErrors = $state({}); // n → échec du rendu d'une page
   let pdfLoading = $state(false);
   // Clé stable : un rechargement du travail (job.updated) ne rouvre pas le document.
   const pdfKey = $derived(mode === 'pdfjs' ? job.id : null);
@@ -53,6 +73,7 @@
     let cancelled = false;
     pdfLoading = true;
     pdfError = '';
+    pdfPageErrors = {};
     (async () => {
       try {
         const task = await openPdf(api.rawUrl(key));
@@ -88,7 +109,8 @@
         task = await renderPdfPage(doc, n, canvas, width);
         await task.promise;
       } catch (e) {
-        if (e?.name !== 'RenderingCancelledException') pdfError = e?.message || String(e);
+        // Une page en échec n'affecte qu'elle-même (les miniatures restent vides).
+        if (e?.name !== 'RenderingCancelledException' && !thumb) pdfPageErrors[n] = e?.message || String(e);
       }
     };
     let observer = null;
@@ -129,7 +151,7 @@
       .then((b) => {
         if (cancelled) return;
         const s = decodeText(b);
-        if (s === null) textError = 'Le contenu n’est pas du texte affichable : voir l’onglet Brut.';
+        if (s === null) textError = "Le contenu n'est pas du texte affichable : voir l'onglet Brut.";
         else text = s;
       })
       .catch((e) => {
@@ -162,10 +184,10 @@
     <p>Le brut reste disponible : <a href={downloadUrl} download>télécharger le contenu brut</a>.</p>
   {:else}
     {#if pngCount > 1}
-      <div class="thumbs" aria-label="Miniatures des pages">
+      <div class="thumbs" role="group" aria-label="Miniatures des pages">
         {#each range(Math.min(pngCount, pngShown)) as n (n)}
           <button class="thumb" onclick={() => goTo(n)} aria-label={`Aller à la page ${n}`}>
-            <img src={api.renderUrl(job.id, n)} alt="" loading="lazy" />
+            <img src={pngSrc(n)} alt="" loading="lazy" />
             <span>{n}</span>
           </button>
         {/each}
@@ -174,7 +196,12 @@
     <div class="pages">
       {#each range(Math.min(pngCount, pngShown)) as n (n)}
         <figure class="page" id={`page-${job.id}-${n}`} tabindex="-1">
-          <img src={api.renderUrl(job.id, n)} alt={`Page ${n}`} loading="lazy" onerror={() => onPngError(n)} />
+          {#if pngErrors[n]}
+            <p class="error">{pngErrors[n]}</p>
+            <button onclick={() => retryPng(n)}>Réessayer</button>
+          {:else}
+            <img src={pngSrc(n)} alt={`Page ${n}`} loading="lazy" onerror={() => onPngError(n)} />
+          {/if}
           <figcaption>
             Page {n}
             · <a href={api.renderUrl(job.id, n)} download={`${job.id}-page-${n}.png`}>Télécharger la page</a>
@@ -194,7 +221,7 @@
     <p class="muted">Chargement du PDF…</p>
   {:else}
     {#if pdfPages > 1}
-      <div class="thumbs" aria-label="Miniatures des pages">
+      <div class="thumbs" role="group" aria-label="Miniatures des pages">
         {#each range(Math.min(pdfPages, pdfShown)) as n (n)}
           <button class="thumb" onclick={() => goTo(n)} aria-label={`Aller à la page ${n}`}>
             <canvas use:pdfCanvas={{ doc: pdfDoc, n, thumb: true }} aria-hidden="true"></canvas>
@@ -206,9 +233,13 @@
     <div class="pages">
       {#each range(Math.min(pdfPages, pdfShown)) as n (n)}
         <figure class="page" id={`page-${job.id}-${n}`} tabindex="-1">
-          <div class="canvas-wrap" role="img" aria-label={`Page ${n}`}>
-            <canvas use:pdfCanvas={{ doc: pdfDoc, n, thumb: false }}></canvas>
-          </div>
+          {#if pdfPageErrors[n]}
+            <p class="error">Affichage de la page {n} impossible : {pdfPageErrors[n]}</p>
+          {:else}
+            <div class="canvas-wrap" role="img" aria-label={`Page ${n}`}>
+              <canvas use:pdfCanvas={{ doc: pdfDoc, n, thumb: false }}></canvas>
+            </div>
+          {/if}
           <figcaption>Page {n}</figcaption>
         </figure>
       {/each}

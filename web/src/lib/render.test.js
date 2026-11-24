@@ -14,6 +14,11 @@ test('rendu serveur : statut du rendu prioritaire', () => {
   assert.equal(renderMode(job({ language: 'postscript', renderStatus: 'pending' }), 'full'), 'pending');
 });
 
+test('rendu serveur attendu mais pas encore commencé : en cours', () => {
+  assert.equal(renderMode(job({ renderable: true, renderStatus: 'none' }), 'latest'), 'pending');
+  assert.equal(renderMode(job({ language: 'pdf', renderable: true, renderStatus: 'none' }), 'full'), 'pending');
+});
+
 test('PDF sans rendu serveur : pdf.js', () => {
   assert.equal(renderMode(job({ language: 'pdf', renderable: false }), 'latest'), 'pdfjs');
   assert.equal(renderMode(job({ language: 'pdf', renderable: false }), 'full'), 'pdfjs');
@@ -29,13 +34,14 @@ test('sans aperçu : PS/PCL dans latest, binaire, statut inconnu', () => {
   assert.equal(renderMode(job({ language: 'pcl', renderable: false }), 'latest'), 'unavailable');
   assert.equal(renderMode(job({ language: 'binary', renderable: false }), 'latest'), 'unavailable');
   assert.equal(renderMode(job({ renderStatus: undefined, renderable: false }), 'latest'), 'unavailable');
+  assert.equal(renderMode(job({ language: 'binary', renderable: false, renderStatus: 'none' }), 'latest'), 'unavailable');
   assert.equal(renderMode(null, 'latest'), 'unavailable');
 });
 
 test('message sans aperçu selon le langage et la variante', () => {
   const ps = job({ language: 'postscript', renderable: false });
-  assert.equal(unavailableMessage(ps, 'latest'), 'Aperçu disponible dans l’image printpit:full');
-  assert.equal(unavailableMessage(job({ language: 'pcl', renderable: false }), 'latest'), 'Aperçu disponible dans l’image printpit:full');
+  assert.equal(unavailableMessage(ps, 'latest'), "Aperçu disponible dans l'image printpit:full");
+  assert.equal(unavailableMessage(job({ language: 'pcl', renderable: false }), 'latest'), "Aperçu disponible dans l'image printpit:full");
   assert.equal(unavailableMessage(job({ language: 'binary', renderable: false }), 'latest'), 'Aucun aperçu pour ce langage.');
   assert.equal(unavailableMessage(ps, 'full'), 'Aucun aperçu pour ce travail.');
 });

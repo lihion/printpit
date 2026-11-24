@@ -8,6 +8,7 @@ const FULL_ONLY = ['postscript', 'pcl'];
 // - pdfjs : PDF sans rendu serveur, rendu dans le navigateur ;
 // - text : texte affiché tel quel ; unavailable : aucun aperçu.
 // Le statut du rendu serveur prime : un PDF rendu par l'image full s'affiche en pages.
+// variant n'influe que sur le message d'absence d'aperçu (unavailableMessage).
 export function renderMode(job, variant) {
   if (!job) return 'unavailable';
   switch (job.renderStatus) {
@@ -18,6 +19,8 @@ export function renderMode(job, variant) {
     case 'failed':
       return 'failed';
   }
+  // Rendu serveur prévu mais pas encore commencé (file d'attente) : en cours.
+  if (job.renderable) return 'pending';
   if (job.language === 'pdf') return 'pdfjs';
   if (job.language === 'text') return 'text';
   return 'unavailable';
@@ -26,7 +29,7 @@ export function renderMode(job, variant) {
 // unavailableMessage explique l'absence d'aperçu (mode « unavailable »).
 export function unavailableMessage(job, variant) {
   if (FULL_ONLY.includes(job?.language) && variant !== 'full') {
-    return 'Aperçu disponible dans l’image printpit:full';
+    return "Aperçu disponible dans l'image printpit:full";
   }
   if (variant === 'full') return 'Aucun aperçu pour ce travail.';
   return 'Aucun aperçu pour ce langage.';

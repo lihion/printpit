@@ -29,7 +29,9 @@
       .then((h) => (variant = h?.variant))
       .catch(() => {});
     const off = onEvent((type, data) => {
-      if (type === 'job.updated' && (data?.id === id || !data?.id)) load();
+      // resync : des événements ont pu être manqués pendant une coupure SSE
+      // (fin de rendu notamment) : le travail est rechargé.
+      if (type === 'resync' || (type === 'job.updated' && (data?.id === id || !data?.id))) load();
     });
     return off;
   });
