@@ -48,6 +48,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go test -c -trimpath -o 
 # Somme : fichier SHA512SUMS publié avec la release (sha256 de l'archive,
 # affichée par GitHub : 605821a16ddbc159d8f6ccd961e0b96e6fee5af28048ea3b3ceaa1927237bdd6).
 FROM alpine:${ALPINE_VERSION} AS ghostpdl
+# Reprises dans l'étape : identifiant du cache et clé de l'arbre de compilation.
+ARG ALPINE_VERSION
+ARG TARGETARCH
 ARG GHOSTPDL_VERSION=10.08.0
 ARG GHOSTPDL_TAG=gs10080
 ARG GHOSTPDL_SHA512=871bf662c4086c54735f0474ebacaf5a25191a197c7f7a6111f99fc4093d7c8beea38936dadff382d9213dc02d9e6dc3316f6453bd6687abe965af092424028b
@@ -66,8 +69,11 @@ RUN apk add --no-cache ${GHOSTPDL_BUILD_PACKAGES}
 ARG GHOSTPDL_CONFIGURE="--without-x --disable-cups --disable-gtk --disable-dbus --disable-fontconfig --disable-contrib --without-ijs --without-libidn --without-libpaper --without-pdftoraster --without-tesseract --without-libtiff --without-urf --without-so --with-drivers=PNG,pdfwrite"
 # Cache BuildKit : l'archive et l'arbre de compilation (un par version, chaîne
 # de compilation et options) survivent à l'invalidation de la couche ; make ne
-# recompile alors que le nécessaire.
-RUN --mount=type=cache,target=/cache,id=printpit-ghostpdl \
+# recompile alors que le nécessaire. Un cache par architecture cible (un arbre
+# amd64 ne doit jamais servir à arm64 lors d'un build multi-arch), verrouillé
+# (sharing=locked) : deux builds simultanés ne compilent pas dans le même arbre.
+# Alpine et l'architecture font aussi partie de la clé de l'arbre.
+RUN --mount=type=cache,target=/cache,id=printpit-ghostpdl-${TARGETARCH},sharing=locked \
     set -eu; \
     archive="/cache/ghostpdl-${GHOSTPDL_VERSION}.tar.gz"; \
     if ! echo "${GHOSTPDL_SHA512}  ${archive}" | sha512sum -c -s 2>/dev/null; then \
@@ -75,7 +81,7 @@ RUN --mount=type=cache,target=/cache,id=printpit-ghostpdl \
       wget -q -O "${archive}" "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/${GHOSTPDL_TAG}/ghostpdl-${GHOSTPDL_VERSION}.tar.gz"; \
     fi; \
     echo "${GHOSTPDL_SHA512}  ${archive}" | sha512sum -c; \
-    key=$(echo "${GHOSTPDL_VERSION} ${GHOSTPDL_BUILD_PACKAGES} ${GHOSTPDL_CONFIGURE}" | sha1sum | cut -c1-12); \
+    key=$(echo "${ALPINE_VERSION} ${TARGETARCH} ${GHOSTPDL_VERSION} ${GHOSTPDL_BUILD_PACKAGES} ${GHOSTPDL_CONFIGURE}" | sha1sum | cut -c1-12); \
     src="/cache/src-${GHOSTPDL_VERSION}-${key}"; \
     if [ ! -f "${src}/.configured" ]; then \
       rm -rf "${src}" && mkdir -p "${src}"; \
