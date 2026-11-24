@@ -1,5 +1,7 @@
 # Printpit
 
+[![CI](https://github.com/printpit/printpit/actions/workflows/ci.yml/badge.svg)](https://github.com/printpit/printpit/actions/workflows/ci.yml)
+
 Printpit est une imprimante virtuelle qui capture les travaux d'impression, à la manière de
 [Mailpit](https://mailpit.axllent.org/) pour les e-mails. Votre application imprime vers Printpit
 comme vers une vraie imprimante ; vous inspectez ensuite les travaux reçus (langage détecté,
@@ -374,9 +376,43 @@ officielle [ghostpdl-10.08.0.tar.gz](https://github.com/ArtifexSoftware/ghostpdl
 vérifiée à la construction). Ghostscript et GhostPCL sont distribués par Artifex sous licence
 [AGPL-3.0-or-later](https://www.gnu.org/licenses/agpl-3.0.html) : l'image `full` est donc sous
 `MIT AND AGPL-3.0-or-later` (label OCI `org.opencontainers.image.licenses`) ; le texte de licence
-de ghostpdl est copié dans `/opt/ghostpdl/share/doc/LICENSE` et les sources de la version exacte
-sont au lien ci-dessus (labels `io.printpit.ghostpdl.version` et `io.printpit.ghostpdl.source`).
+de ghostpdl et ceux des bibliothèques compilées dans `gs` et `gpcl6` (FreeType, libjpeg, libpng,
+zlib, Little CMS, OpenJPEG, jbig2dec, Brotli, polices) sont copiés dans `/opt/ghostpdl/share/licenses/`
+et les sources de la version exacte sont au lien ci-dessus (labels `io.printpit.ghostpdl.version` et `io.printpit.ghostpdl.source`).
+
+## Publication (Docker Hub)
+
+La CI (`.github/workflows/ci.yml`, sur chaque push et pull request) lance les tests Go et de l'IHM,
+le contrôle des licences, la construction des images `latest` (taille < 25 Mio) et `full`
+(`scripts/test-full`) et la conformité IPP (`ipp://` et `ipps://`). Elle ne publie rien.
+
+La publication est une décision de l'utilisateur ; rien n'est publié tant que vous ne l'avez pas
+déclenchée. Le workflow `.github/workflows/release.yml` ne s'exécute que sur un tag `v*` et seulement
+si les secrets existent (sinon il se contente de signaler qu'il saute la publication) :
+
+1. Sur Docker Hub, créer un jeton d'accès (Account settings → Personal access tokens) et le dépôt
+   cible.
+2. Dans GitHub : Settings → Secrets and variables → Actions → créer les secrets
+   `DOCKERHUB_USERNAME` et `DOCKERHUB_TOKEN`.
+3. Le nom d'image par défaut, `printpit/printpit`, est un exemple : **remplacez-le par votre propre
+   espace de noms Docker Hub** en créant la variable de dépôt `DOCKERHUB_IMAGE` (par exemple
+   `monespace/printpit`) au même endroit (onglet Variables).
+4. Pousser un tag : `git tag v1.0.0 && git push origin v1.0.0`.
+
+Le workflow construit pour `linux/amd64` et `linux/arm64` et publie `<image>:1.0.0`, `<image>:latest`,
+`<image>:1.0.0-full` et `<image>:full`. Aucune branche n'est jamais poussée par la CI.
+
+## Contribution
+
+Les commandes Go passent par `./scripts/go` (Go n'est pas requis sur l'hôte), l'IHM par
+`scripts/build-web`. Avant une pull request : `./scripts/go test ./...`, `./scripts/go vet ./...`,
+`gofmt -l .` (sortie vide) et `scripts/check-licenses`. Toute nouvelle dépendance Go doit avoir une
+licence MIT, BSD-2/3-Clause, Apache-2.0, ISC ou MPL-2.0 ; régénérer ensuite `THIRD_PARTY.md` avec
+`scripts/check-licenses --write`. Les dépendances npm embarquées dans l'IHM sont à ajouter à la main
+à `THIRD_PARTY.md`. Commentaires et messages de commit en français.
 
 ## Licence
 
-[MIT](LICENSE).
+Printpit est sous licence [MIT](LICENSE). Les composants tiers (modules Go, dépendances de l'IHM,
+Ghostscript et GhostPCL de l'image `full`, sous AGPL-3.0-or-later) et leurs licences sont listés dans
+[`THIRD_PARTY.md`](THIRD_PARTY.md).

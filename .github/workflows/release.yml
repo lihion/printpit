@@ -1,0 +1,76 @@
+# Publication Docker Hub, uniquement sur tag « v* » et seulement si les secrets
+# DOCKERHUB_USERNAME et DOCKERHUB_TOKEN existent. Aucun push sur une branche.
+# Variable de dépôt facultative DOCKERHUB_IMAGE : nom complet de l'image
+# (défaut : printpit/printpit ; à remplacer par votre espace de noms Docker Hub).
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Vérification des secrets
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.check.outputs.available }}
+    steps:
+      - id: check
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "available=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "available=false" >>"$GITHUB_OUTPUT"
+            echo "::notice::Secrets DOCKERHUB_USERNAME et DOCKERHUB_TOKEN absents : publication sautée."
+          fi
+
+  publish:
+    name: Publier sur Docker Hub
+    needs: secrets
+    if: needs.secrets.outputs.available == 'true'
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'printpit/printpit' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version depuis le tag
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >>"$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Image latest (amd64, arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: latest
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ env.VERSION }}
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+            ${{ env.IMAGE }}:latest
+          cache-from: type=gha,scope=release-latest
+          cache-to: type=gha,scope=release-latest,mode=max
+      - name: Image full (amd64, arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: full
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ env.VERSION }}
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}-full
+            ${{ env.IMAGE }}:full
+          cache-from: type=gha,scope=release-full
+          cache-to: type=gha,scope=release-full,mode=max

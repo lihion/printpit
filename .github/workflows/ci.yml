@@ -1,0 +1,158 @@
+# Intégration continue : tests Go et IHM, licences, images Docker, conformité IPP.
+# Ne publie rien (la publication Docker Hub est dans release.yml, sur tag).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go (format, vet, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Fichiers non formatés :" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test ./...
+
+  web:
+    name: IHM (tests, construction, taille)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Bundle principal < 150 Kio
+        run: |
+          # Le build ne garde que la version précompressée (.gz) des assets texte ;
+          # pdf.js (chargé à la demande) est un autre morceau, hors de ce seuil.
+          set -eu
+          files=$(ls dist/assets/index-*.js.gz)
+          [ "$(echo "$files" | wc -l)" -eq 1 ] || { echo "bundle principal introuvable ou ambigu :" >&2; echo "$files" >&2; exit 1; }
+          size=$(stat -c %s "$files")
+          echo "$files : $size octets (limite 153600)"
+          [ "$size" -lt 153600 ]
+
+  licenses:
+    name: Licences
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/check-licenses
+
+  docker:
+    name: Images Docker (latest, full)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Image latest
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: latest
+          load: true
+          tags: printpit:latest
+          cache-from: type=gha,scope=latest
+          cache-to: type=gha,scope=latest,mode=max
+      - name: Taille de l'image latest (< 25 Mio)
+        run: |
+          # Taille du système de fichiers dépaqueté (docker export), pas « .Size »
+          # qui double-compte avec le snapshotter containerd.
+          set -eu
+          c=$(docker create printpit:latest)
+          size=$(docker export "$c" | wc -c)
+          docker rm "$c" >/dev/null
+          echo "printpit:latest dépaquetée : $size octets (limite 26214400)"
+          echo "printpit:latest compressée (docker save) : $(docker save printpit:latest | wc -c) octets"
+          [ "$size" -lt 26214400 ]
+      - name: Image full
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: full
+          load: true
+          tags: printpit:full
+          cache-from: type=gha,scope=full
+          cache-to: type=gha,scope=full,mode=max
+      - name: Image full-test (binaire de test du paquet ghost)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: full-test
+          load: true
+          tags: printpit:full-test
+          cache-from: type=gha,scope=full
+      - name: Recette de l'image full
+        # Les images viennent d'être construites avec le cache GitHub ci-dessus.
+        run: PRINTPIT_SKIP_BUILD=1 scripts/test-full
+
+  conformance:
+    name: Conformité IPP (ipp:// et ipps://)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: latest
+          load: true
+          tags: printpit:latest
+          cache-from: type=gha,scope=latest
+          cache-to: type=gha,scope=latest,mode=max
+      - name: Démarrer printpit:latest en réseau hôte
+        # Sur le runner GitHub, les ports 631, 515, 161, 8631 et 9100 sont libres.
+        run: |
+          docker run -d --name printpit --network host \
+            -v "$PWD/printpit.example.yaml:/config/printpit.yaml:ro" \
+            -e PRINTPIT_CONFIG=/config/printpit.yaml \
+            -e PRINTPIT_MDNS=false \
+            printpit:latest
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8631/api/v1/health >/dev/null 2>&1; then exit 0; fi
+            sleep 0.5
+          done
+          docker logs printpit >&2
+          echo "Printpit n'a pas démarré" >&2
+          exit 1
+      - name: ipptool en ipp://
+        run: scripts/ipptool ipp://127.0.0.1:631/ipp/print/bureau | tee ipp.log
+      - name: ipptool en ipps://
+        run: scripts/ipptool ipps://127.0.0.1:631/ipp/print/bureau | tee ipps.log
+      - name: Aucun test en échec
+        run: |
+          if grep -F '[FAIL]' ipp.log ipps.log; then
+            echo "Au moins un test ipptool est en échec" >&2
+            exit 1
+          fi
+      - name: Journal de Printpit
+        if: failure()
+        run: docker logs printpit

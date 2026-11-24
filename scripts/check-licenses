@@ -1,0 +1,109 @@
+#!/bin/sh
+# Contrôle des licences des modules Go liés au binaire printpit.
+#
+# Usage : scripts/check-licenses            vérifie (code ≠ 0 en cas d'écart)
+#         scripts/check-licenses --write    régénère le tableau de THIRD_PARTY.md
+#
+# 1. « go list -deps » (via scripts/go) donne les modules réellement liés au
+#    binaire ; les dépendances de test ou d'outillage n'en font pas partie.
+# 2. Dans un conteneur jetable, le fichier LICENSE/COPYING de chaque module est
+#    lu et classé d'après son texte (MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0,
+#    ISC, MPL-2.0 ; sinon INCONNUE).
+# 3. Échec si une licence n'est pas dans la liste autorisée. Une seule exception
+#    documentée : github.com/golang/freetype (double licence FTL ou GPL-2.0+ au
+#    choix ; la FreeType License, de type BSD avec clause de mention, est retenue).
+# 4. Le tableau entre les marqueurs « go-modules » de THIRD_PARTY.md doit
+#    correspondre à la liste calculée (--write le met à jour).
+# Dépendances sur l'hôte : docker, awk.
+set -eu
+cd "$(dirname "$0")/.."
+
+MODE=check
+case "${1:-}" in
+  "") ;;
+  --write) MODE=write ;;
+  *) echo "usage : $0 [--write]" >&2; exit 2 ;;
+esac
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+# Modules liés au binaire : chemin, version, répertoire dans le cache du conteneur.
+./scripts/go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/printpit \
+  | sort -u >"$TMP/modules.txt"
+[ -s "$TMP/modules.txt" ] || { echo "ÉCHEC : aucun module Go trouvé" >&2; exit 1; }
+
+# Classement des licences, dans un conteneur qui ne voit que le cache des modules.
+# shellcheck disable=SC2016
+docker run --rm -i -v printpit-gomod:/go/pkg/mod:ro alpine:3 sh -c '
+  while read -r path version dir; do
+    file=""
+    for f in LICENSE LICENSE.md LICENSE.txt COPYING LICENCE; do
+      [ -f "$dir/$f" ] && { file="$dir/$f"; break; }
+    done
+    if [ -z "$file" ]; then
+      echo "$path	$version	INCONNUE (aucun fichier de licence)"
+      continue
+    fi
+    text=$(tr "[:upper:]" "[:lower:]" <"$file" | tr -s " \t\n" " ")
+    has() { printf "%s" "$text" | grep -q -- "$1"; }
+    if has "apache license" && has "version 2.0"; then lic=Apache-2.0
+    elif has "mozilla public license"; then lic=MPL-2.0
+    elif has "freetype license"; then lic="FTL"
+    elif has "permission to use, copy, modify, and/or distribute this software for any purpose with or without fee"; then lic=ISC
+    elif has "redistribution and use in source and binary forms"; then
+      if has "neither the name" || has "may be used to endorse"; then lic=BSD-3-Clause; else lic=BSD-2-Clause; fi
+    elif has "permission is hereby granted, free of charge"; then lic=MIT
+    else lic="INCONNUE (texte non reconnu)"; fi
+    echo "$path	$version	$lic"
+  done' <"$TMP/modules.txt" >"$TMP/licenses.tsv"
+
+# Autorisées : MIT, BSD-2/3-Clause, Apache-2.0, ISC, MPL-2.0 ; exception FTL
+# réservée à github.com/golang/freetype.
+status=0
+while IFS="$(printf '\t')" read -r path version lic; do
+  case "$lic" in
+    MIT|BSD-2-Clause|BSD-3-Clause|Apache-2.0|ISC|MPL-2.0) ;;
+    FTL) [ "$path" = github.com/golang/freetype ] || { echo "ÉCHEC : $path $version : licence FTL non autorisée" >&2; status=1; } ;;
+    *) echo "ÉCHEC : $path $version : licence non autorisée ($lic)" >&2; status=1 ;;
+  esac
+done <"$TMP/licenses.tsv"
+
+# Tableau Markdown généré.
+{
+  echo "| Module | Version | Licence |"
+  echo "| --- | --- | --- |"
+  awk -F '\t' '{
+    lic = $3
+    if (lic == "FTL") lic = "FTL (double licence FTL ou GPL-2.0+, FTL retenue)"
+    printf "| `%s` | %s | %s |\n", $1, $2, lic
+  }' "$TMP/licenses.tsv"
+} >"$TMP/table.md"
+
+if [ "$MODE" = write ]; then
+  [ -f THIRD_PARTY.md ] || { echo "ÉCHEC : THIRD_PARTY.md absent" >&2; exit 1; }
+  awk -v table="$TMP/table.md" '
+    /<!-- go-modules:begin -->/ { print; while ((getline l < table) > 0) print l; skip = 1; next }
+    /<!-- go-modules:end -->/ { skip = 0 }
+    !skip { print }
+  ' THIRD_PARTY.md >"$TMP/new.md"
+  cat "$TMP/new.md" >THIRD_PARTY.md
+  echo "THIRD_PARTY.md mis à jour"
+else
+  [ -f LICENSE ] || { echo "ÉCHEC : LICENSE absent" >&2; status=1; }
+  if [ ! -f THIRD_PARTY.md ]; then
+    echo "ÉCHEC : THIRD_PARTY.md absent" >&2
+    status=1
+  else
+    awk '/<!-- go-modules:end -->/ { on = 0 } on { print } /<!-- go-modules:begin -->/ { on = 1 }' \
+      THIRD_PARTY.md >"$TMP/current.md"
+    if ! diff -u "$TMP/current.md" "$TMP/table.md" >&2; then
+      echo "ÉCHEC : le tableau de THIRD_PARTY.md est périmé (scripts/check-licenses --write)" >&2
+      status=1
+    fi
+  fi
+fi
+
+cat "$TMP/table.md"
+[ "$status" -eq 0 ] && echo "OK : licences Go conformes" || true
+exit "$status"

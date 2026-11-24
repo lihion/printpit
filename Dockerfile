@@ -7,17 +7,22 @@ ARG ALPINE_VERSION=3.24
 # Étape 1 : construction de l'IHM Svelte. Comme scripts/build-web : tests
 # unitaires (node --test) puis « npm run build », qui précompresse les assets
 # texte (web/scripts/compress.mjs : seul le .gz des fichiers ≥ 1 Kio est gardé).
-FROM node:lts-alpine AS web
+# Exécutée sur la plate-forme de la machine de build (l'IHM ne dépend pas de
+# l'architecture cible : pas d'émulation QEMU pour un build multi-arch).
+FROM --platform=$BUILDPLATFORM node:lts-alpine AS web
 WORKDIR /w
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
 RUN npm test && npm run build
 
-# Étape 2 : compilation du binaire statique.
-FROM golang:1-alpine AS build
+# Étape 2 : compilation du binaire statique. Compilation croisée native
+# (GOOS/GOARCH de la cible) sur la plate-forme de build, sans émulation.
+FROM --platform=$BUILDPLATFORM golang:1-alpine AS build
 RUN apk add --no-cache libcap
 ARG VERSION=dev
+ARG TARGETOS
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -25,7 +30,7 @@ COPY . .
 # L'IHM construite remplace la page de secours versionnée.
 RUN rm -rf internal/webui/dist
 COPY --from=web /w/dist internal/webui/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/printpit ./cmd/printpit \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/printpit ./cmd/printpit \
     # Permet à l'utilisateur non-root d'écouter sur un port < 1024.
     && setcap cap_net_bind_service=+ep /out/printpit \
     && mkdir -p /out/data \
@@ -34,7 +39,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}"
 # Binaire de test du paquet internal/render/ghost, exécuté dans l'étape
 # full-test (mêmes gs/gpcl6 que l'image full) par scripts/test-full.
 FROM build AS ghost-test-bin
-RUN CGO_ENABLED=0 go test -c -trimpath -o /out/ghost.test ./internal/render/ghost
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go test -c -trimpath -o /out/ghost.test ./internal/render/ghost
 
 # Étape 3 : compilation de Ghostscript (gs) et GhostPCL (gpcl6), absents des
 # paquets Alpine, depuis l'archive officielle ghostpdl (AGPL-3.0-or-later).
@@ -49,7 +54,8 @@ ARG GHOSTPDL_SHA512=871bf662c4086c54735f0474ebacaf5a25191a197c7f7a6111f99fc4093d
 ARG GHOSTPDL_BUILD_PACKAGES="gcc musl-dev make binutils"
 RUN apk add --no-cache ${GHOSTPDL_BUILD_PACKAGES}
 # Bibliothèques tierces : copies fournies dans l'archive (zlib, libpng, jpeg,
-# freetype, lcms2mt, openjpeg, jbig2dec…) liées statiquement, d'où aucune
+# freetype, lcms2mt, openjpeg, jbig2dec, brotli) liées statiquement (leurs avis
+# de licence sont copiés dans /opt/ghostpdl/share/licenses), d'où aucune
 # dépendance d'exécution hors musl. Ressources PostScript, polices URW et
 # polices PCL compilées dans les binaires (%rom%, compile-inits par défaut).
 # Seuls les pilotes PNG (et pdfwrite, qui apporte le filtre RC4 dont
@@ -75,10 +81,25 @@ RUN --mount=type=cache,target=/cache,id=printpit-ghostpdl \
       cd "${src}" && ./configure ${GHOSTPDL_CONFIGURE} && touch .configured; \
     fi; \
     cd "${src}" && make -j"$(nproc)" gs gpcl6; \
-    mkdir -p /opt/ghostpdl/bin /opt/ghostpdl/share/doc; \
+    mkdir -p /opt/ghostpdl/bin; \
     install -m 0755 bin/gs bin/gpcl6 /opt/ghostpdl/bin/; \
     strip /opt/ghostpdl/bin/gs /opt/ghostpdl/bin/gpcl6; \
-    cp LICENSE /opt/ghostpdl/share/doc/LICENSE
+    lic=/opt/ghostpdl/share/licenses; \
+    mkdir -p "${lic}"; \
+    cp LICENSE "${lic}/ghostpdl.LICENSE"; \
+    cp doc/COPYING "${lic}/AGPL-3.0.COPYING"; \
+    cp pcl/LICENSE "${lic}/ghostpcl.LICENSE"; \
+    cp freetype/LICENSE.TXT "${lic}/freetype.LICENSE.TXT"; \
+    cp freetype/docs/FTL.TXT "${lic}/freetype.FTL.TXT"; \
+    cp jpeg/README "${lic}/libjpeg-ijg.README"; \
+    cp libpng/LICENSE "${lic}/libpng.LICENSE"; \
+    cp zlib/LICENSE "${lic}/zlib.LICENSE"; \
+    cp lcms2mt/COPYING "${lic}/lcms2.COPYING"; \
+    cp openjpeg/LICENSE "${lic}/openjpeg.LICENSE"; \
+    cp jbig2dec/LICENSE "${lic}/jbig2dec.LICENSE"; \
+    cp brotli/LICENSE "${lic}/brotli.LICENSE"; \
+    cp DroidSansFallback.NOTICE "${lic}/droid-sans-fallback.NOTICE"; \
+    grep '^%%Copyright:' Resource/CMap/H | sed 's/^%%Copyright: \{0,1\}//' >"${lic}/adobe-cmap.NOTICE"
 
 # Étape 4 : image « full » (Alpine + Ghostscript + GhostPCL) : rendus PS,
 # PCL et PDF côté serveur. Construite par « docker build --target full ».

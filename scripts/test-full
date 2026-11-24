@@ -10,6 +10,7 @@
 #    un PDF, attend renderStatus=done et vérifie qu'une page PNG est servie pour
 #    chacun et que /api/v1/health annonce la variante « full ».
 #
+# PRINTPIT_SKIP_BUILD=1 : ne reconstruit pas les images (déjà présentes).
 # Sortie ≠ 0 au premier échec ; le conteneur est supprimé dans tous les cas.
 # Dépendances sur l'hôte : docker, curl, python3.
 set -eu
@@ -30,9 +31,14 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-echo "== Construction de $IMAGE et $TEST_IMAGE"
-docker build --target full -t "$IMAGE" .
-docker build --target full-test -t "$TEST_IMAGE" .
+if [ "${PRINTPIT_SKIP_BUILD:-}" = 1 ]; then
+  # CI : les images viennent d'être construites par buildx (avec cache GitHub).
+  echo "== Construction sautée (PRINTPIT_SKIP_BUILD=1) : $IMAGE et $TEST_IMAGE doivent exister"
+else
+  echo "== Construction de $IMAGE et $TEST_IMAGE"
+  docker build --target full -t "$IMAGE" .
+  docker build --target full-test -t "$TEST_IMAGE" .
+fi
 
 echo "== Tests internal/render/ghost dans l'image full"
 # Le binaire de test tourne avec l'utilisateur 65532, sans réseau.
