@@ -62,8 +62,8 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 
 	// Analyse par blocs d'au plus chunkSize octets coupés après un ^XZ : Parse
 	// matérialise tout ce qu'il reçoit (≈ 30 fois la taille de l'entrée) et
-	// l'arrêt au plafond de pages (ErrMaxPages) évite d'analyser le reste. Les
-	// réglages persistants entre étiquettes ne traversent pas deux blocs.
+	// l'arrêt au plafond de pages (ErrMaxPages) évite d'analyser le reste. Le
+	// parseur est partagé entre les blocs : son état (~DG, ^CI…) persiste.
 	parser, drawer := zebrash.NewParser(), zebrash.NewDrawer()
 	page := 0
 	for len(data) > 0 {
@@ -94,17 +94,19 @@ func (Renderer) Render(ctx context.Context, in render.Input, out render.Emitter)
 }
 
 // splitChunk coupe data après le premier ^XZ situé au-delà de chunkSize octets
-// (ou prend tout le reste).
+// (insensible à la casse, ou prend tout le reste).
 func splitChunk(data []byte) (chunk, rest []byte) {
 	if len(data) <= chunkSize {
 		return data, nil
 	}
-	i := bytes.Index(data[chunkSize:], []byte("^XZ"))
-	if i < 0 {
-		return data, nil
+	// zebrash compare les commandes sans tenir compte de la casse : « ^xz » aussi.
+	for i := chunkSize; i+3 <= len(data); i++ {
+		if data[i] == '^' && bytes.EqualFold(data[i+1:i+3], []byte("XZ")) {
+			cut := i + 3
+			return data[:cut], data[cut:]
+		}
 	}
-	cut := chunkSize + i + len("^XZ")
-	return data[:cut], data[cut:]
+	return data, nil
 }
 
 // drawerOptions déduit dimensions et densité du profil : média par défaut

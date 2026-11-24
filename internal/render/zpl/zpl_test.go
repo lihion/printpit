@@ -194,3 +194,49 @@ func TestZPLOversizedMediaRejected(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "trop grande")
 }
+
+func TestZPLHostileLowercaseBounded(t *testing.T) {
+	data := strings.Repeat("^xa^xz", 1<<19) // 3 Mio, aucune étiquette
+	c, err := run(t, data, prn(203))
+	assert.Error(t, err)
+	assert.Empty(t, c.pages)
+}
+
+func TestZPLSplitChunkCaseInsensitive(t *testing.T) {
+	data := []byte(strings.Repeat("^xa^xz", 1<<19))
+	chunk, rest := splitChunk(data)
+	assert.Less(t, len(chunk), 2*chunkSize)
+	assert.Equal(t, len(data), len(chunk)+len(rest))
+	assert.True(t, strings.HasSuffix(string(chunk), "^xz"))
+}
+
+// blackPixels compte les pixels noirs d'un PNG.
+func blackPixels(t *testing.T, b []byte) int {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(b))
+	require.NoError(t, err)
+	n := 0
+	for y := 0; y < img.Bounds().Dy(); y++ {
+		for x := 0; x < img.Bounds().Dx(); x++ {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			if r+g+bl < 3*0x8000 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func TestZPLLabelsAcrossChunkBoundary(t *testing.T) {
+	pad := "^FX" + strings.Repeat("x", chunkSize+10) + "^FS"
+	doc := "^XA^FO0,0^GB100,100,100^FS^XZ" + // petite
+		"^XA" + pad + "^FO0,0^GB300,100,100^FS^XZ" + // grande, franchit la frontière
+		"^XA^FO0,0^GB200,100,100^FS^XZ" // moyenne
+	require.Greater(t, len(doc), chunkSize)
+	c, err := run(t, doc, prn(203))
+	require.NoError(t, err)
+	require.Len(t, c.pages, 3)
+	a, b, d := blackPixels(t, c.pages[0]), blackPixels(t, c.pages[1]), blackPixels(t, c.pages[2])
+	assert.Less(t, a, d)
+	assert.Less(t, d, b)
+}
