@@ -18,6 +18,8 @@ import (
 )
 
 const (
+	smallWindow   = 64 << 10  // première fenêtre d'objet, agrandie seulement si nécessaire
+	maxRowLen     = 1 << 20   // largeur de ligne maximale du prédicteur PNG
 	tailSize      = 64 << 10  // fin de fichier lue pour startxref
 	objWindow     = 1 << 20   // fenêtre de lecture d'un objet indirect
 	maxInflate    = 16 << 20  // plafond de décompression d'un flux
@@ -224,7 +226,7 @@ func (d *doc) readXrefChain() error {
 
 // readSection lit une section xref (table ou flux) et renvoie son trailer.
 func (d *doc) readSection(off int64) (dict, error) {
-	win, err := d.window(off)
+	win, err := d.window(off, smallWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -433,11 +435,11 @@ type parsedObj struct {
 	stream int64 // offset du flux dans le fichier, -1 si absent
 }
 
-func (d *doc) window(off int64) ([]byte, error) {
+func (d *doc) window(off int64, max int64) ([]byte, error) {
 	if off < 0 || off >= d.size {
 		return nil, errors.New("offset hors fichier")
 	}
-	n := min(d.size-off, int64(objWindow))
+	n := min(d.size-off, max)
 	buf := make([]byte, n)
 	if _, err := d.r.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
@@ -451,7 +453,15 @@ func (d *doc) parseAt(off int64) (parsedObj, error) {
 	if d.loaded > maxObjects {
 		return parsedObj{}, errLimit
 	}
-	win, err := d.window(off)
+	o, err := d.parseWindow(off, smallWindow)
+	if errors.Is(err, io.ErrUnexpectedEOF) && d.size-off > smallWindow {
+		o, err = d.parseWindow(off, objWindow) // gros dictionnaire : fenêtre élargie
+	}
+	return o, err
+}
+
+func (d *doc) parseWindow(off, size int64) (parsedObj, error) {
+	win, err := d.window(off, size)
 	if err != nil {
 		return parsedObj{}, err
 	}
@@ -676,7 +686,7 @@ func inflateAt(r io.ReaderAt, off, size int64) ([]byte, error) {
 }
 
 func pngUnpredict(data []byte, cols, colors, bpc int) ([]byte, error) {
-	if cols <= 0 || colors <= 0 || bpc <= 0 || cols > 1<<20 || colors > 32 || bpc > 16 {
+	if cols <= 0 || (cols*colors*bpc+7)/8 > maxRowLen || colors <= 0 || bpc <= 0 || cols > 1<<20 || colors > 32 || bpc > 16 {
 		return nil, errors.New("paramètres de prédicteur invalides")
 	}
 	bpp := max(1, colors*bpc/8)
@@ -789,7 +799,7 @@ func countFallback(r io.ReaderAt, size int64, withStreams bool) (int, error) {
 
 // streamStart trouve le début des données du flux qui suit la position at.
 func streamStart(r io.ReaderAt, at, size int64) (int64, bool) {
-	n := min(size-at, int64(objWindow))
+	n := min(size-at, int64(smallWindow))
 	buf := make([]byte, n)
 	if _, err := r.ReadAt(buf, at); err != nil && !errors.Is(err, io.EOF) {
 		return 0, false

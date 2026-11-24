@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -281,4 +282,47 @@ func TestPageCountInflateBomb(t *testing.T) {
 	n, err := count(t, buf.Bytes())
 	assert.Equal(t, 0, n)
 	assert.Error(t, err)
+}
+
+func TestPageCountReferencePDFs(t *testing.T) {
+	for file, want := range map[string]int{
+		"classic-3p.pdf":    3,
+		"objstm-5p.pdf":     5,
+		"linearized-3p.pdf": 3,
+	} {
+		data, err := os.ReadFile("testdata/" + file)
+		require.NoError(t, err, file)
+		n, _, err := countStructured(bytes.NewReader(data), int64(len(data)))
+		require.NoError(t, err, file)
+		assert.Equal(t, want, n, file)
+		n, err = count(t, data)
+		require.NoError(t, err, file)
+		assert.Equal(t, want, n, file)
+	}
+}
+
+func TestPageCountPrevCycle(t *testing.T) {
+	b := newBuilder()
+	objs := pagesObjs(3)
+	b.writeObjects(objs...)
+	b.lastXref = b.buf.Len() // /Prev pointe sur la section elle-même
+	b.writeXref("", objs...)
+	data := b.buf.Bytes()
+	_, _, err := countStructured(bytes.NewReader(data), int64(len(data)))
+	require.Error(t, err)
+	n, err := count(t, data)
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+}
+
+func TestDecodeStreamInflateCap(t *testing.T) {
+	huge := deflate(t, bytes.Repeat([]byte{0}, maxInflate+1<<20))
+	d := &doc{r: bytes.NewReader(huge), size: int64(len(huge))}
+	_, err := d.decodeStream(dict{"Filter": name("FlateDecode")}, 0)
+	require.Error(t, err)
+}
+
+func TestPngUnpredictRowCap(t *testing.T) {
+	_, err := pngUnpredict([]byte{0, 0}, maxRowLen+1, 1, 8)
+	require.Error(t, err)
 }

@@ -248,6 +248,8 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 				pages = 0
 				slog.Default().Debug("comptage des pages PDF impossible", "job", id, "err", perr)
 			}
+		} else {
+			slog.Default().Debug("comptage des pages PDF impossible : blob sans accès aléatoire", "job", id)
 		}
 	}
 
