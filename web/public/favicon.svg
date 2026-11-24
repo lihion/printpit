@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Favicon Printpit (licence MIT, comme le projet) : imprimante stylisée,
+       même dessin que l'icône IPP (internal/webui/icon.go), couleur d'accent de l'IHM. -->
+  <rect x="16" y="3" width="32" height="22" rx="2" fill="#fff" stroke="#9ca3af" stroke-width="2"/>
+  <rect x="3" y="20" width="58" height="30" rx="7" fill="#2456c8"/>
+  <circle cx="51" cy="29" r="3.5" fill="#22c55e"/>
+  <rect x="11" y="40" width="42" height="5" rx="2" fill="#0b1f4d"/>
+  <rect x="16" y="43" width="32" height="19" rx="2" fill="#fff" stroke="#9ca3af" stroke-width="2"/>
+  <path d="M22 50h20M22 56h13" stroke="#2456c8" stroke-width="3" stroke-linecap="round"/>
+</svg>

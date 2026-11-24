@@ -2,5 +2,6 @@
 /web/dist
 /internal/webui/dist/assets/
 /internal/webui/dist/app.html
+/internal/webui/dist/favicon.svg
 /printpit
 /data
