@@ -566,3 +566,166 @@ func TestIngestAbortedJobReason(t *testing.T) {
 	assert.Equal(t, job.StatusRejected, j.Status)
 	assert.Equal(t, "Travail abandonné : dernier document jamais reçu après 3 octets", j.Reason)
 }
+
+// fakeRenderer déclare rendables les langages listés et note les mises en file.
+type fakeRenderer struct {
+	mu    sync.Mutex
+	langs map[printer.Language]bool
+	ids   []string
+}
+
+func (f *fakeRenderer) Renderable(l printer.Language) bool { return f.langs[l] }
+
+func (f *fakeRenderer) Enqueue(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ids = append(f.ids, id)
+}
+
+func TestIngestSetsRenderStatus(t *testing.T) {
+	svc, st, _, _ := newService(t, 1<<20)
+	ctx := context.Background()
+
+	// Sans moteur de rendu : rien n'est rendable.
+	j, err := svc.Ingest(ctx, job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader("^XA^XZ")})
+	require.NoError(t, err)
+	assert.False(t, j.Renderable)
+	assert.Equal(t, job.RenderNone, j.RenderStatus)
+
+	fr := &fakeRenderer{langs: map[printer.Language]bool{printer.LangZPL: true}}
+	svc.SetRenderer(fr)
+	zpl, err := svc.Ingest(ctx, job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader("^XA^XZ")})
+	require.NoError(t, err)
+	assert.True(t, zpl.Renderable)
+	assert.Equal(t, job.RenderPending, zpl.RenderStatus)
+	stored, err := st.GetJob(ctx, zpl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.RenderPending, stored.RenderStatus)
+	assert.True(t, stored.Renderable)
+
+	txt, err := svc.Ingest(ctx, job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader("bonjour")})
+	require.NoError(t, err)
+	assert.False(t, txt.Renderable)
+	assert.Equal(t, job.RenderNone, txt.RenderStatus)
+
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	assert.Equal(t, []string{zpl.ID}, fr.ids, "seul le travail rendable est mis en file")
+}
+
+func TestFinishRender(t *testing.T) {
+	svc, st, bus, _ := newService(t, 1<<20)
+	ctx := context.Background()
+	svc.SetRenderer(&fakeRenderer{langs: map[printer.Language]bool{printer.LangText: true, printer.LangZPL: true}})
+	ch, cancel := bus.Subscribe(16)
+	defer cancel()
+
+	txt, err := svc.Ingest(ctx, job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader("bonjour")})
+	require.NoError(t, err)
+	require.NoError(t, svc.FinishRender(ctx, txt.ID, 4, "", false))
+	got, err := st.GetJob(ctx, txt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.RenderDone, got.RenderStatus)
+	assert.Equal(t, 4, got.Pages)
+	assert.Equal(t, txt.Size, got.Size)
+	assert.Equal(t, txt.Status, got.Status)
+
+	var updated *job.Job
+	for updated == nil {
+		select {
+		case e := <-ch:
+			if e.Type == events.JobUpdated {
+				j := e.Data.(job.Job)
+				updated = &j
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("aucun job.updated")
+		}
+	}
+	assert.Equal(t, txt.ID, updated.ID)
+	assert.Equal(t, job.RenderDone, updated.RenderStatus)
+
+	// Le compte de la détection ZPL fait foi.
+	zpl, err := svc.Ingest(ctx, job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader("^XA^XZ^XA^XZ")})
+	require.NoError(t, err)
+	require.Equal(t, 2, zpl.Pages)
+	require.NoError(t, svc.FinishRender(ctx, zpl.ID, 5, "moteur en panne", true))
+	got, err = st.GetJob(ctx, zpl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.RenderFailed, got.RenderStatus)
+	assert.Equal(t, "moteur en panne", got.RenderError)
+	assert.Equal(t, 2, got.Pages)
+
+	// Travail supprimé entre-temps : pas d'erreur, rien n'est recréé.
+	require.NoError(t, svc.Delete(ctx, txt.ID))
+	require.NoError(t, svc.FinishRender(ctx, txt.ID, 1, "", false))
+	_, err = st.GetJob(ctx, txt.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+// miniPDF est un PDF sans xref (repli textuel) de n pages.
+func miniPDF(n int) string {
+	var sb strings.Builder
+	sb.WriteString("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	sb.WriteString("2 0 obj\n<< /Type /Pages /Kids [] /Count 9 >>\nendobj\n")
+	for i := range n {
+		sb.WriteString(strings.Replace("N 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n", "N", string(rune('3'+i)), 1))
+	}
+	return sb.String()
+}
+
+func TestIngestPDFSetsPages(t *testing.T) {
+	svc, _, _, _ := newService(t, 1<<20)
+	j, err := svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader(miniPDF(3))})
+	require.NoError(t, err)
+	assert.Equal(t, printer.LangPDF, j.Language)
+	assert.Equal(t, 3, j.Pages)
+	assert.False(t, j.Renderable)
+	assert.Equal(t, job.RenderNone, j.RenderStatus)
+
+	// PDF illisible : Pages 0, le travail est quand même conservé.
+	j, err = svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader("%PDF-1.4\nn'importe quoi")})
+	require.NoError(t, err)
+	assert.Equal(t, printer.LangPDF, j.Language)
+	assert.Equal(t, 0, j.Pages)
+}
+
+func TestIngestTruncatedPDFCountsPartialBytes(t *testing.T) {
+	body := miniPDF(3)
+	svc, _, _, _ := newService(t, int64(strings.Index(body, "5 0 obj")))
+	j, err := svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader(body)})
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.True(t, j.Truncated)
+	assert.Equal(t, 2, j.Pages)
+}
+
+// Une panique du compteur de pages PDF ne perd pas le travail (brut déjà
+// écrit) et ne fait pas tomber le processus : Pages reste à 0.
+func TestIngestPDFCounterPanicKeepsJob(t *testing.T) {
+	restore := job.SetPDFPageCount(func(io.ReaderAt, int64) (int, error) {
+		panic("compteur en panique")
+	})
+	t.Cleanup(restore)
+	svc, st, _, _ := newService(t, 1<<20)
+	body := miniPDF(2)
+
+	var j job.Job
+	require.NotPanics(t, func() {
+		var err error
+		j, err = svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader(body)})
+		require.NoError(t, err)
+	})
+	assert.Equal(t, printer.LangPDF, j.Language)
+	assert.Equal(t, 0, j.Pages)
+	assert.Equal(t, job.StatusCompleted, j.Status)
+	got, err := svc.Get(context.Background(), j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, j.ID, got.ID)
+	rc, err := st.OpenRaw(j.ID)
+	require.NoError(t, err)
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	assert.Equal(t, body, string(data))
+}

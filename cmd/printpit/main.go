@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -25,6 +26,12 @@ import (
 	"github.com/printpit/printpit/internal/mdns"
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/raw"
+	"github.com/printpit/printpit/internal/render"
+	"github.com/printpit/printpit/internal/render/epl"
+	"github.com/printpit/printpit/internal/render/escpos"
+	"github.com/printpit/printpit/internal/render/ghost"
+	"github.com/printpit/printpit/internal/render/raster"
+	"github.com/printpit/printpit/internal/render/zpl"
 	"github.com/printpit/printpit/internal/services"
 	"github.com/printpit/printpit/internal/snmp"
 	"github.com/printpit/printpit/internal/store"
@@ -72,6 +79,14 @@ func main() {
 		logger.Error("arrêt sur erreur", "erreur", err)
 		os.Exit(1)
 	}
+}
+
+// variantFor annonce « full » si gs et gpcl6 sont tous deux présents.
+func variantFor(gs, gpcl6 string) string {
+	if gs != "" && gpcl6 != "" {
+		return "full"
+	}
+	return "latest"
 }
 
 // healthcheck interroge l'API locale ; une réponse 200 est attendue.
@@ -129,6 +144,31 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	if err := jobs.Init(ctx); err != nil {
 		return err
 	}
+	// File de rendu des aperçus ; les moteurs s'enregistrent dans le registre.
+	renderers := render.NewRegistry()
+	renderers.Register(printer.LangPWGRaster, raster.PWG{})
+	renderers.Register(printer.LangURF, raster.URF{})
+	renderers.Register(printer.LangZPL, zpl.Renderer{})
+	renderers.Register(printer.LangEPL, epl.Renderer{})
+	renderers.Register(printer.LangESCPOS, escpos.Renderer{})
+	// Ghostscript et GhostPCL (image full) : PostScript, PDF et PCL côté serveur.
+	gsBin, gpcl6Bin := ghost.Detect()
+	tmpDir := filepath.Join(cfg.DataDir, "tmp")
+	if gsBin != "" {
+		renderers.Register(printer.LangPostScript, ghost.Renderer{Bin: gsBin, TmpDir: tmpDir})
+		renderers.Register(printer.LangPDF, ghost.Renderer{Bin: gsBin, TmpDir: tmpDir})
+	}
+	if gpcl6Bin != "" {
+		renderers.Register(printer.LangPCL, ghost.Renderer{Bin: gpcl6Bin, TmpDir: tmpDir})
+	}
+	variant := variantFor(gsBin, gpcl6Bin)
+	renderQueue := render.NewQueue(renderers, jobs, printers, st, render.QueueOptions{
+		Workers:  cfg.RenderWorkers,
+		Timeout:  cfg.RenderTimeout,
+		MaxPages: cfg.RenderMaxPages,
+		DPI:      cfg.RenderDPI,
+	}, logger)
+	jobs.SetRenderer(renderQueue)
 
 	// Certificat TLS : une erreur (fichiers fournis illisibles) est fatale au démarrage.
 	var tlsCfg *tls.Config
@@ -144,10 +184,16 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	rawMgr := raw.NewManager(printers, jobs, bus, cfg.RawIdleTimeout, logger)
 	var wg sync.WaitGroup
 	rawErr := make(chan error, 1)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		rawErr <- rawMgr.Run(runCtx)
+	}()
+	go func() {
+		defer wg.Done()
+		if e := renderQueue.Run(runCtx); e != nil {
+			logger.Error("file de rendu arrêtée", "erreur", e)
+		}
 	}()
 	go func() {
 		defer wg.Done()
@@ -176,6 +222,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 			Raw:      rawMgr,
 			Bus:      bus,
 			Services: svc,
+			Variant:  variant,
 			AuthUser: cfg.UIAuthUser,
 			AuthPass: cfg.UIAuthPass,
 		}, webui.Handler()),

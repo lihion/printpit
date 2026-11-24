@@ -98,10 +98,6 @@ func (s *server) presets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, printer.Presets())
 }
 
-func (s *server) render(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusConflict, map[string]string{"error": "render_unavailable", "variant": s.Variant})
-}
-
 type errorBody struct {
 	Error   string `json:"error"`
 	Message string `json:"message,omitempty"`

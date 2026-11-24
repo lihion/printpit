@@ -45,7 +45,11 @@ export const api = {
   job: (id) => request('GET', `/jobs/${enc(id)}`),
   deleteJob: (id) => request('DELETE', `/jobs/${enc(id)}`),
   deleteAllJobs: () => request('DELETE', '/jobs'),
+  health: () => request('GET', '/health'),
   rawUrl: (id) => `/api/v1/jobs/${enc(id)}/raw`,
+  downloadUrl: (id) => `/api/v1/jobs/${enc(id)}/raw?download=1`,
+  // Aperçu PNG de la page n (à partir de 1) rendu par le serveur.
+  renderUrl: (id, n) => `/api/v1/jobs/${enc(id)}/render/${n}`,
   // Lit au plus `limit` octets du contenu brut puis annule le flux (jamais le blob entier).
   rawBytes: async (id, limit) => {
     const res = await fetch(`/api/v1/jobs/${enc(id)}/raw`);

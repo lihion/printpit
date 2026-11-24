@@ -5,5 +5,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 export default defineConfig({
   plugins: [svelte()],
   server: { proxy: { '/api': 'http://localhost:8631' } },
-  build: { outDir: 'dist', emptyOutDir: true },
+  // pdf.js (morceau séparé, chargé seulement pour un PDF) dépasse le seuil
+  // d'avertissement par défaut de 500 kB ; sourcemaps jamais produites.
+  build: { outDir: 'dist', emptyOutDir: true, sourcemap: false, chunkSizeWarningLimit: 600 },
 });

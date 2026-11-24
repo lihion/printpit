@@ -38,7 +38,12 @@
   onMount(() => {
     load();
     loadPrinters();
-    const off = onEvent((type) => {
+    const off = onEvent((type, data) => {
+      // Fin de rendu (pages, statut du rendu) : la ligne est mise à jour tout de suite.
+      if (type === 'job.updated' && data?.id) {
+        const i = jobs.findIndex((j) => j.id === data.id);
+        if (i >= 0) jobs[i] = data;
+      }
       if (type === 'resync') {
         load();
         loadPrinters();

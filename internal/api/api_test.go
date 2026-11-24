@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 type env struct {
 	srv  *httptest.Server
 	deps Deps
+	st   *store.Store
 }
 
 func newEnv(t *testing.T, user, pass string, ui http.Handler) *env {
@@ -40,7 +42,7 @@ func newEnv(t *testing.T, user, pass string, ui http.Handler) *env {
 	deps := Deps{Printers: ps, Jobs: js, Bus: bus, AuthUser: user, AuthPass: pass, Variant: "latest"}
 	srv := httptest.NewServer(NewServer(deps, ui))
 	t.Cleanup(srv.Close)
-	return &env{srv: srv, deps: deps}
+	return &env{srv: srv, deps: deps, st: st}
 }
 
 func (e *env) do(t *testing.T, method, path, body string) (*http.Response, []byte) {
@@ -193,8 +195,12 @@ func TestJobsListAndRaw(t *testing.T) {
 	resp, b = e.do(t, "GET", "/api/v1/jobs/"+j.ID+"/raw", "")
 	require.Equal(t, 200, resp.StatusCode)
 	assert.Equal(t, payload, string(b))
-	assert.Equal(t, "application/vnd.zebra-zpl", resp.Header.Get("Content-Type"))
-	assert.Equal(t, `attachment; filename="`+j.ID+`.zpl"`, resp.Header.Get("Content-Disposition"))
+	assert.Equal(t, "application/octet-stream", resp.Header.Get("Content-Type"))
+	assert.Empty(t, resp.Header.Get("Content-Disposition"))
+
+	resp, _ = e.do(t, "GET", "/api/v1/jobs/"+j.ID+"/raw?download=1", "")
+	require.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, fmt.Sprintf(`attachment; filename="%d.zpl"`, j.Number), resp.Header.Get("Content-Disposition"))
 
 	resp, _ = e.do(t, "GET", "/api/v1/jobs/"+j.ID, "")
 	assert.Equal(t, 200, resp.StatusCode)
@@ -280,13 +286,6 @@ func TestJobsFilterProtocolInvalid(t *testing.T) {
 		assert.Equal(t, "bad_request", body["error"])
 		assert.Contains(t, body["message"], "protocol")
 	}
-}
-
-func TestRenderUnavailable(t *testing.T) {
-	e := newEnv(t, "", "", nil)
-	resp, b := e.do(t, "GET", "/api/v1/jobs/x/render/1", "")
-	assert.Equal(t, 409, resp.StatusCode)
-	assert.JSONEq(t, `{"error":"render_unavailable","variant":"latest"}`, string(b))
 }
 
 func TestWaitTimeout(t *testing.T) {
@@ -453,4 +452,21 @@ func TestPrinterIconNoAuth(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	resp, _ = e.do(t, "GET", "/", "")
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}
+
+func TestRawContentTypePDF(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.createZebra(t, "z2", 19101)
+	j := e.ingest(t, "z2", "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+	require.Equal(t, "pdf", string(j.Language))
+
+	resp, b := e.do(t, "GET", "/api/v1/jobs/"+j.ID+"/raw", "")
+	require.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "application/pdf", resp.Header.Get("Content-Type"))
+	assert.Empty(t, resp.Header.Get("Content-Disposition"))
+	assert.Contains(t, string(b), "%PDF-1.4")
+
+	resp, _ = e.do(t, "GET", "/api/v1/jobs/"+j.ID+"/raw?download=1", "")
+	assert.Equal(t, "application/pdf", resp.Header.Get("Content-Type"))
+	assert.Equal(t, fmt.Sprintf(`attachment; filename="%d.pdf"`, j.Number), resp.Header.Get("Content-Disposition"))
 }

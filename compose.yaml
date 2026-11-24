@@ -4,6 +4,13 @@ services:
     build:
       context: .
       target: latest
+    # Variante full (Ghostscript + GhostPCL : rendus PostScript, PCL et PDF
+    # côté serveur, licence AGPL-3.0-or-later en plus de MIT) : remplacer les
+    # trois lignes ci-dessus par :
+    # image: printpit:full
+    # build:
+    #   context: .
+    #   target: full
     # Réseau de l'hôte : obligatoire pour la découverte mDNS (multicast
     # 224.0.0.251:5353) et permet aux autres stacks Docker d'atteindre les
     # imprimantes via l'IP de l'hôte.
@@ -35,6 +42,11 @@ services:
       # IPPS : certificat fourni (sinon auto-signé dans /data/tls) :
       # PRINTPIT_TLS_CERT: /certs/cert.pem
       # PRINTPIT_TLS_KEY: /certs/key.pem
+      # Aperçus (rendu côté serveur) :
+      # PRINTPIT_RENDER_WORKERS: 2            # rendus simultanés
+      # PRINTPIT_RENDER_TIMEOUT: 30s          # délai maximal d'un rendu
+      # PRINTPIT_RENDER_MAX_PAGES: 200        # pages rendues au plus par travail
+      # PRINTPIT_RENDER_DPI: 150              # résolution maximale, dans [24, 600]
     # IPP (631), LPD (515) et SNMP (161) sont des ports < 1024 : le binaire porte
     # la capacité cap_net_bind_service. Si votre moteur d'images perd cet
     # attribut (services signalés en erreur dans /api/v1/services), décommenter

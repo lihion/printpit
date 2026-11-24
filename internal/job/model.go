@@ -17,6 +17,14 @@ const (
 	StatusCanceled  Status = "canceled" // annulé par le client (depuis « held » uniquement)
 )
 
+// États du rendu d'aperçu d'un travail (Job.RenderStatus).
+const (
+	RenderNone    = "none"    // aucun rendu serveur pour ce langage dans cette variante
+	RenderPending = "pending" // rendu en file ou en cours
+	RenderDone    = "done"    // pages disponibles (éventuellement limitées, cf. RenderError)
+	RenderFailed  = "failed"  // rendu échoué, motif dans RenderError
+)
+
 // Job est un travail d'impression capturé.
 type Job struct {
 	ID             string            `json:"id"`     // ULID
@@ -33,6 +41,8 @@ type Job struct {
 	Reason         string            `json:"reason,omitempty"`
 	Attributes     map[string]string `json:"attributes,omitempty"`
 	Renderable     bool              `json:"renderable"`
+	RenderStatus   string            `json:"renderStatus"` // RenderNone, RenderPending, RenderDone ou RenderFailed
+	RenderError    string            `json:"renderError,omitempty"`
 	ReceivedAt     time.Time         `json:"receivedAt"`
 	CompletedAt    *time.Time        `json:"completedAt,omitempty"`
 }
@@ -43,6 +53,7 @@ type Filter struct {
 	Printer, Language string
 	Protocol          string // "raw", "ipp", "ipps" ou "lpd"
 	Status            Status
+	RenderStatus      string // RenderNone inclut les travaux antérieurs au rendu (champ absent)
 	Since, Until      time.Time
 	Limit, Offset     int
 }

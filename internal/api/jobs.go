@@ -22,18 +22,18 @@ const (
 	maxWait     = 120 * time.Second
 )
 
-// rawTypes associe un langage à son extension et son type MIME de téléchargement.
-var rawTypes = map[printer.Language]struct{ ext, mime string }{
-	printer.LangPDF:        {"pdf", "application/pdf"},
-	printer.LangPostScript: {"ps", "application/postscript"},
-	printer.LangPCL:        {"pcl", "application/octet-stream"},
-	printer.LangZPL:        {"zpl", "application/vnd.zebra-zpl"},
-	printer.LangEPL:        {"epl", "application/octet-stream"},
-	printer.LangESCPOS:     {"bin", "application/octet-stream"},
-	printer.LangText:       {"txt", "application/octet-stream"},
-	printer.LangPWGRaster:  {"pwg", "application/octet-stream"},
-	printer.LangURF:        {"urf", "application/octet-stream"},
-	printer.LangBinary:     {"bin", "application/octet-stream"},
+// rawExts associe un langage à l'extension du fichier téléchargé.
+var rawExts = map[printer.Language]string{
+	printer.LangPDF:        "pdf",
+	printer.LangPostScript: "ps",
+	printer.LangPCL:        "pcl",
+	printer.LangPWGRaster:  "pwg",
+	printer.LangURF:        "urf",
+	printer.LangZPL:        "zpl",
+	printer.LangEPL:        "epl",
+	printer.LangESCPOS:     "bin",
+	printer.LangText:       "txt",
+	printer.LangBinary:     "bin",
 }
 
 // parseTime lit une date RFC 3339 optionnelle.
@@ -145,12 +145,24 @@ func (s *server) jobRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rc.Close()
-	t, ok := rawTypes[j.Language]
-	if !ok {
-		t = rawTypes[printer.LangBinary]
+	// pdf.js lit le brut en ligne : seul le PDF porte son vrai type.
+	ctype := "application/octet-stream"
+	if j.Language == printer.LangPDF {
+		ctype = "application/pdf"
 	}
-	w.Header().Set("Content-Type", t.mime)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.%s"`, j.ID, t.ext))
+	untrustedHeaders(w)
+	w.Header().Set("Content-Type", ctype)
+	if r.URL.Query().Get("download") == "1" {
+		ext, ok := rawExts[j.Language]
+		if !ok {
+			ext = rawExts[printer.LangBinary]
+		}
+		base := j.ID
+		if j.Number > 0 {
+			base = strconv.FormatInt(j.Number, 10)
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.%s"`, base, ext))
+	}
 	// Copie en flux : le blob (jusqu'à 256 Mio) n'est jamais chargé en mémoire.
 	_, _ = io.Copy(w, rc)
 }

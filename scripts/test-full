@@ -1,0 +1,153 @@
+#!/bin/sh
+# Recette de l'image printpit:full (Ghostscript + GhostPCL).
+#
+# 1. Construit printpit:full et l'étape de test full-test (mêmes binaires
+#    gs/gpcl6 que l'image d'exécution), puis y lance les tests du paquet
+#    internal/render/ghost : aucun test ne doit être sauté (TestGhostPCL compris).
+# 2. Démarre printpit:full en réseau bridge, ports publiés sur des ports libres
+#    de 127.0.0.1 choisis par Docker (le réseau hôte est occupé par la stack
+#    locale), crée une imprimante Raw par l'API, envoie un PostScript, un PCL et
+#    un PDF, attend renderStatus=done et vérifie qu'une page PNG est servie pour
+#    chacun et que /api/v1/health annonce la variante « full ».
+#
+# PRINTPIT_SKIP_BUILD=1 : ne reconstruit pas les images (déjà présentes).
+# Sortie ≠ 0 au premier échec ; le conteneur est supprimé dans tous les cas.
+# Dépendances sur l'hôte : docker, curl, python3.
+set -eu
+cd "$(dirname "$0")/.."
+
+IMAGE=printpit:full
+TEST_IMAGE=printpit:full-test
+NAME="printpit-test-full-$$"
+
+fail() {
+  echo "ÉCHEC : $*" >&2
+  exit 1
+}
+
+cleanup() {
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+if [ "${PRINTPIT_SKIP_BUILD:-}" = 1 ]; then
+  # CI : les images viennent d'être construites par buildx (avec cache GitHub).
+  echo "== Construction sautée (PRINTPIT_SKIP_BUILD=1) : $IMAGE et $TEST_IMAGE doivent exister"
+else
+  echo "== Construction de $IMAGE et $TEST_IMAGE"
+  docker build --target full -t "$IMAGE" .
+  docker build --target full-test -t "$TEST_IMAGE" .
+fi
+
+echo "== Tests internal/render/ghost dans l'image full"
+# Le binaire de test tourne avec l'utilisateur 65532, sans réseau.
+if ! out=$(docker run --rm --network none "$TEST_IMAGE" -test.v -test.count=1 2>&1); then
+  echo "$out"
+  fail "tests ghost en échec dans l'image full"
+fi
+echo "$out"
+if echo "$out" | grep -q -- '--- SKIP'; then
+  fail "au moins un test ghost a été sauté dans l'image full"
+fi
+echo "$out" | grep -q -- '--- PASS: TestGhostPCL' || fail "TestGhostPCL n'a pas été exécuté"
+
+echo "== Démarrage de $IMAGE (réseau bridge)"
+docker run -d --name "$NAME" \
+  -p 127.0.0.1::8631 -p 127.0.0.1::9100 \
+  -e PRINTPIT_MDNS=false \
+  -e PRINTPIT_RAW_IDLE_TIMEOUT=1s \
+  "$IMAGE" >/dev/null
+
+# Port publié sur l'hôte pour un port du conteneur (ex. 127.0.0.1:49153 → 49153).
+host_port() {
+  docker port "$NAME" "$1/tcp" | head -n1 | sed 's/.*://'
+}
+UI_PORT=$(host_port 8631)
+RAW_PORT=$(host_port 9100)
+[ -n "$UI_PORT" ] && [ -n "$RAW_PORT" ] || fail "ports publiés introuvables"
+API="http://127.0.0.1:$UI_PORT/api/v1"
+echo "API $API, Raw 127.0.0.1:$RAW_PORT"
+
+# Attente du serveur HTTP.
+i=0
+until curl -fsS "$API/health" >/dev/null 2>&1; do
+  i=$((i + 1))
+  [ "$i" -le 60 ] || { docker logs "$NAME" >&2; fail "API injoignable"; }
+  sleep 0.5
+done
+
+variant=$(curl -fsS "$API/health" | python3 -c 'import json,sys; print(json.load(sys.stdin)["variant"])')
+[ "$variant" = "full" ] || fail "variante annoncée « $variant », « full » attendue"
+echo "OK variante annoncée : full"
+
+# Imprimante bureautique (PS, PCL, PDF acceptés) avec Raw sur le port 9100 du conteneur.
+curl -fsS -X POST "$API/printers" -H 'Content-Type: application/json' \
+  -d '{"slug":"bureau","preset":"office-a4","raw":{"enabled":true,"port":9100}}' >/dev/null \
+  || fail "création de l'imprimante bureau"
+
+# send FICHIER : envoie le fichier en Raw puis ferme la connexion.
+send() {
+  python3 - "$RAW_PORT" "$1" <<'EOF'
+import socket, sys
+port, path = int(sys.argv[1]), sys.argv[2]
+with open(path, "rb") as f:
+    data = f.read()
+with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+    s.sendall(data)
+    s.shutdown(socket.SHUT_WR)
+EOF
+}
+
+# wait_render LANGAGE : attend le rendu du travail de ce langage, affiche son id.
+wait_render() {
+  i=0
+  while :; do
+    state=$(curl -fsS "$API/jobs?language=$1" | python3 -c '
+import json, sys
+jobs = json.load(sys.stdin)["jobs"]
+if not jobs:
+    print("absent")
+else:
+    j = jobs[0]
+    print(j["id"], j["renderStatus"], j["pages"], j.get("renderError", "").replace("\n", " "))
+')
+    case "$state" in
+      *" done "*) echo "$state" ; return 0 ;;
+      *" failed "*) fail "rendu $1 en échec : $state" ;;
+    esac
+    i=$((i + 1))
+    [ "$i" -le 120 ] || fail "rendu $1 non terminé après 60 s : $state"
+    sleep 0.5
+  done
+}
+
+# check LANGAGE FICHIER : envoi, attente du rendu, page 1 en PNG.
+check() {
+  send "$2" || fail "envoi Raw $1"
+  # wait_render tourne dans un sous-shell : son échec doit arrêter le script.
+  state=$(wait_render "$1") || exit 1
+  # Découpage voulu : id, statut, pages, message.
+  # shellcheck disable=SC2086
+  set -- "$1" $state
+  lang=$1 id=$2 pages=$4
+  png="$TMP/$lang.png"
+  code=$(curl -sS -o "$png" -w '%{http_code} %{content_type}' "$API/jobs/$id/render/1")
+  [ "$code" = "200 image/png" ] || fail "page 1 du travail $lang : $code"
+  sig=$(head -c 8 "$png" | od -An -tx1 | tr -d ' \n')
+  [ "$sig" = "89504e470d0a1a0a" ] || fail "page 1 du travail $lang : signature PNG absente"
+  echo "OK $lang : travail $id, $pages page(s), page 1 servie en PNG ($(wc -c <"$png") octets)"
+}
+
+TMP=$(mktemp -d)
+trap 'cleanup; rm -rf "$TMP"' EXIT
+
+printf '%%!PS\n<< /PageSize [200 100] >> setpagedevice\n0 0 1 setrgbcolor 0 0 100 100 rectfill showpage\n' >"$TMP/doc.ps"
+printf '\033E\033&l0OBonjour Printpit\r\n\014\033E' >"$TMP/doc.pcl"
+cp internal/render/pdfinfo/testdata/classic-3p.pdf "$TMP/doc.pdf"
+
+check postscript "$TMP/doc.ps"
+check pcl "$TMP/doc.pcl"
+check pdf "$TMP/doc.pdf"
+
+echo "== Recette printpit:full réussie"

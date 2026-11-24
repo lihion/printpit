@@ -5,14 +5,18 @@
 # La page d'entrée construite est copiée en app.html (non versionnée) : la page
 # de secours versionnée internal/webui/dist/index.html n'est jamais modifiée,
 # et le handler sert app.html en priorité. (Le Dockerfile reconstruit l'IHM
-# lui-même et n'utilise pas ce script.)
+# lui-même et n'utilise pas ce script ; il partage avec lui la précompression
+# gzip des assets, faite par « npm run build » via web/scripts/compress.mjs.)
+#
+# Les tests unitaires de l'IHM (node --test, web/src/lib/*.test.js) sont lancés
+# avant la construction, dans le même conteneur : un échec arrête le script.
 set -eu
 cd "$(dirname "$0")/.."
 
 # Le conteneur tourne avec l'utilisateur de l'hôte pour ne pas créer de fichiers root.
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/web":/w -w /w node:lts-alpine \
-  sh -c "if [ -f package-lock.json ]; then npm ci; else npm install; fi && npm run build"
+  sh -c "if [ -f package-lock.json ]; then npm ci; else npm install; fi && npm test && npm run build"
 
 # Remplacement complet hors page de secours : aucun fichier périmé ne doit subsister.
 dist=internal/webui/dist

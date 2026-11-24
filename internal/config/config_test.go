@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -81,4 +82,47 @@ func mustLoad(t *testing.T, l func(string) (string, bool)) Config {
 	c, err := Load(l)
 	require.NoError(t, err)
 	return c
+}
+
+func TestConfigRenderDefaults(t *testing.T) {
+	c := mustLoad(t, env(nil))
+	assert.Equal(t, 2, c.RenderWorkers)
+	assert.Equal(t, 30*time.Second, c.RenderTimeout)
+	assert.Equal(t, 200, c.RenderMaxPages)
+	assert.Equal(t, 150, c.RenderDPI)
+
+	c = mustLoad(t, env(map[string]string{
+		"PRINTPIT_RENDER_WORKERS":   "4",
+		"PRINTPIT_RENDER_TIMEOUT":   "1m",
+		"PRINTPIT_RENDER_MAX_PAGES": "10",
+		"PRINTPIT_RENDER_DPI":       "300",
+	}))
+	assert.Equal(t, 4, c.RenderWorkers)
+	assert.Equal(t, time.Minute, c.RenderTimeout)
+	assert.Equal(t, 10, c.RenderMaxPages)
+	assert.Equal(t, 300, c.RenderDPI)
+}
+
+// PRINTPIT_RENDER_DPI est borné à [24, 600] ; les bornes sont acceptées.
+func TestConfigRenderDPIBounds(t *testing.T) {
+	for _, v := range []int{24, 600} {
+		c := mustLoad(t, env(map[string]string{"PRINTPIT_RENDER_DPI": strconv.Itoa(v)}))
+		assert.Equal(t, v, c.RenderDPI)
+	}
+	_, err := Load(env(map[string]string{"PRINTPIT_RENDER_DPI": "601"}))
+	assert.ErrorContains(t, err, "[24, 600]")
+}
+
+func TestConfigRenderInvalid(t *testing.T) {
+	for key, values := range map[string][]string{
+		"PRINTPIT_RENDER_WORKERS":   {"0", "-1", "abc"},
+		"PRINTPIT_RENDER_TIMEOUT":   {"0", "0s", "-1s", "abc"},
+		"PRINTPIT_RENDER_MAX_PAGES": {"0", "-3", "x"},
+		"PRINTPIT_RENDER_DPI":       {"0", "-150", "1.5", "23", "601", "100000"},
+	} {
+		for _, v := range values {
+			_, err := Load(env(map[string]string{key: v}))
+			assert.ErrorContains(t, err, key, v)
+		}
+	}
 }

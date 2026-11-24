@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/printpit/printpit/internal/detect"
 	"github.com/printpit/printpit/internal/events"
 	"github.com/printpit/printpit/internal/printer"
+	"github.com/printpit/printpit/internal/render/pdfinfo"
 )
 
 // Store est la persistance dont le service a besoin (implémentée par internal/store).
@@ -32,6 +34,15 @@ type Store interface {
 	GetJobByNumber(ctx context.Context, n int64) (Job, error)
 	UpdateJobIfStatus(ctx context.Context, j Job, from Status) (bool, error)
 	RemoveRaw(id string) error
+	SetRenderResult(ctx context.Context, id, status, renderErr string, pages int) (Job, error)
+	OpenPage(id string, n int) (io.ReadCloser, error)
+}
+
+// Renderer est la file de rendu vue du service : elle dit quels langages ont
+// un rendu serveur et reçoit les travaux à rendre (implémentée par render.Queue).
+type Renderer interface {
+	Renderable(lang printer.Language) bool
+	Enqueue(id string)
 }
 
 // ErrNotCancelable signale l'annulation d'un travail qui n'est pas retenu.
@@ -80,6 +91,9 @@ type IngestRequest struct {
 	Number                                            int64          // numéro déjà réservé par le protocole (0 = attribuer automatiquement)
 }
 
+// pdfPageCount compte les pages d'un PDF capturé (remplaçable en test).
+var pdfPageCount = pdfinfo.PageCount
+
 // Service gère le cycle de vie des travaux capturés.
 type Service struct {
 	store    Store
@@ -87,6 +101,7 @@ type Service struct {
 	bus      *events.Bus
 	maxSize  int64
 	now      func() time.Time
+	renderer Renderer // nil : aucun rendu
 
 	lastNumber atomic.Int64 // dernier numéro attribué
 	seedMu     sync.Mutex
@@ -114,6 +129,11 @@ func NewService(st Store, printers PrinterLookup, bus *events.Bus, maxSize int64
 		}
 	})
 	return s
+}
+
+// SetRenderer branche la file de rendu ; à appeler avant toute réception.
+func (s *Service) SetRenderer(r Renderer) {
+	s.renderer = r
 }
 
 // Init amorce le compteur de numéros à partir du plus grand numéro en base.
@@ -216,12 +236,28 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 	}
 	lang := detect.Language(head, req.DeclaredFormat)
 	pages := 0
-	if lang == printer.LangZPL {
+	switch lang {
+	case printer.LangZPL:
 		rest, err := io.ReadAll(rc)
 		if err != nil {
 			return Job{}, s.discardRaw(id, err)
 		}
 		pages = detect.ZPLLabels(append(head, rest...))
+	case printer.LangPDF:
+		// Le blob est un fichier : lecture aléatoire sur ce qui a été conservé
+		// (y compris un PDF tronqué). Une erreur ou une panique du comptage
+		// laisse Pages à 0.
+		if ra, ok := rc.(io.ReaderAt); ok {
+			pages = countPDFPages(id, ra, size)
+		} else {
+			slog.Default().Debug("comptage des pages PDF impossible : blob sans accès aléatoire", "job", id)
+		}
+	}
+
+	renderable := s.renderer != nil && s.renderer.Renderable(lang)
+	renderStatus := RenderNone
+	if renderable {
+		renderStatus = RenderPending
 	}
 
 	status, reason := faultOutcome(req.Fault)
@@ -253,7 +289,8 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		Status:         status,
 		Reason:         reason,
 		Attributes:     req.Attributes,
-		Renderable:     false, // rendu : plan 3
+		Renderable:     renderable,
+		RenderStatus:   renderStatus,
 		ReceivedAt:     received,
 	}
 	if status != StatusHeld {
@@ -265,6 +302,9 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		return Job{}, s.discardRaw(id, err)
 	}
 	s.bus.Publish(events.Event{Type: events.JobCreated, Data: j})
+	if renderable {
+		s.renderer.Enqueue(id)
+	}
 	if readErr != nil {
 		return j, fmt.Errorf("%w : %w", ErrIncomplete, readErr)
 	}
@@ -442,7 +482,51 @@ func (s *Service) DeleteAll(ctx context.Context) error {
 	return nil
 }
 
+// FinishRender enregistre l'issue d'un rendu : RenderStatus (done, ou failed si
+// failed), RenderError et Pages (seulement si le travail n'a pas encore de
+// compte de pages et pages > 0), sans toucher aux autres champs ; publie
+// job.updated. Un travail supprimé entre-temps n'est pas recréé (nil).
+func (s *Service) FinishRender(ctx context.Context, id string, pages int, renderErr string, failed bool) error {
+	status := RenderDone
+	if failed {
+		status = RenderFailed
+	}
+	j, err := s.store.SetRenderResult(ctx, id, status, renderErr, pages)
+	if errors.Is(err, printer.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.bus.Publish(events.Event{Type: events.JobUpdated, Data: j})
+	return nil
+}
+
+// OpenPage ouvre l'aperçu PNG de la page n (à partir de 1) ; à fermer par l'appelant.
+func (s *Service) OpenPage(id string, n int) (io.ReadCloser, error) {
+	return s.store.OpenPage(id, n)
+}
+
 // OpenRaw ouvre le blob brut conservé d'un travail ; à fermer par l'appelant.
 func (s *Service) OpenRaw(id string) (io.ReadCloser, error) {
 	return s.store.OpenRaw(id)
+}
+
+// countPDFPages compte les pages du PDF capturé id. Une erreur ou une panique
+// du compteur (entrée hostile) donne 0 : le brut est déjà écrit et le travail
+// doit être enregistré, et une panique sur le chemin de capture Raw/LPD ferait
+// tomber le processus.
+func countPDFPages(id string, ra io.ReaderAt, size int64) (pages int) {
+	defer func() {
+		if v := recover(); v != nil {
+			pages = 0
+			slog.Default().Warn("comptage des pages PDF : panique interceptée", "job", id, "panique", v, "pile", string(debug.Stack()))
+		}
+	}()
+	n, err := pdfPageCount(ra, size)
+	if err != nil {
+		slog.Default().Debug("comptage des pages PDF impossible", "job", id, "err", err)
+		return 0
+	}
+	return n
 }

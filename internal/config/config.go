@@ -32,6 +32,11 @@ type Config struct {
 	TLSCert       string // PRINTPIT_TLS_CERT (vide = certificat auto-signé)
 	TLSKey        string // PRINTPIT_TLS_KEY
 	SNMPCommunity string // PRINTPIT_SNMP_COMMUNITY
+
+	RenderWorkers  int           // PRINTPIT_RENDER_WORKERS : rendus simultanés
+	RenderTimeout  time.Duration // PRINTPIT_RENDER_TIMEOUT : délai maximal d'un rendu
+	RenderMaxPages int           // PRINTPIT_RENDER_MAX_PAGES : pages rendues au plus par travail
+	RenderDPI      int           // PRINTPIT_RENDER_DPI : résolution maximale des aperçus
 }
 
 var mdnsHostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -87,6 +92,27 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	c.TLSKey = getenv("PRINTPIT_TLS_KEY")
 	c.SNMPCommunity = orDefault(getenv("PRINTPIT_SNMP_COMMUNITY"), "public")
 
+	if c.RenderWorkers, err = positive(getenv, "PRINTPIT_RENDER_WORKERS", 2); err != nil {
+		return Config{}, err
+	}
+	if c.RenderTimeout, err = duration(getenv, "PRINTPIT_RENDER_TIMEOUT", 30*time.Second); err != nil {
+		return Config{}, err
+	}
+	if c.RenderTimeout <= 0 {
+		return Config{}, fmt.Errorf("PRINTPIT_RENDER_TIMEOUT invalide : %q (durée strictement positive attendue, ex. 30s)", getenv("PRINTPIT_RENDER_TIMEOUT"))
+	}
+	if c.RenderMaxPages, err = positive(getenv, "PRINTPIT_RENDER_MAX_PAGES", 200); err != nil {
+		return Config{}, err
+	}
+	if c.RenderDPI, err = positive(getenv, "PRINTPIT_RENDER_DPI", 150); err != nil {
+		return Config{}, err
+	}
+	// En deçà, les aperçus sont illisibles ; au-delà, un raster A4 couleur
+	// coûte trop de mémoire et de disque par page.
+	if c.RenderDPI < minRenderDPI || c.RenderDPI > maxRenderDPI {
+		return Config{}, fmt.Errorf("PRINTPIT_RENDER_DPI invalide : %q (entier dans [%d, %d] attendu)", getenv("PRINTPIT_RENDER_DPI"), minRenderDPI, maxRenderDPI)
+	}
+
 	host := getenv("PRINTPIT_HOSTNAME")
 	if host == "" {
 		if host, err = os.Hostname(); err != nil {
@@ -97,6 +123,12 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	c.Hostname = host
 	return c, nil
 }
+
+// Bornes de PRINTPIT_RENDER_DPI.
+const (
+	minRenderDPI = 24
+	maxRenderDPI = 600
+)
 
 // addr lit une adresse d'écoute : variable non définie = défaut ; définie
 // (même vide) = valeur telle quelle, la chaîne vide désactivant le service.
@@ -154,4 +186,13 @@ func integer(getenv func(string) string, key string, def int) (int, error) {
 		return 0, fmt.Errorf("%s invalide : %q (entier positif attendu)", key, v)
 	}
 	return int(n), nil
+}
+
+// positive lit un entier strictement positif.
+func positive(getenv func(string) string, key string, def int) (int, error) {
+	n, err := integer(getenv, key, def)
+	if err == nil && n == 0 {
+		err = fmt.Errorf("%s invalide : %q (entier strictement positif attendu)", key, getenv(key))
+	}
+	return n, err
 }

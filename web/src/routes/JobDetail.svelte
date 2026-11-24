@@ -1,6 +1,8 @@
 <script>
   import { onMount } from 'svelte';
   import { api, onEvent, formatSize, STATUS_LABELS } from '../lib/api.js';
+  import { decodeText } from '../lib/render.js';
+  import RenderPanel from '../lib/RenderPanel.svelte';
 
   let { id } = $props();
   let job = $state(null);
@@ -8,6 +10,7 @@
   let tab = $state('render');
   let bytes = $state(null); // Uint8Array des premiers 64 Kio
   let rawLoading = $state(false);
+  let variant = $state(undefined); // variante de l'image (« latest » ou « full »)
 
   const LIMIT = 64 * 1024;
 
@@ -21,8 +24,14 @@
   }
   onMount(() => {
     load();
+    api
+      .health()
+      .then((h) => (variant = h?.variant))
+      .catch(() => {});
     const off = onEvent((type, data) => {
-      if (type === 'job.updated' && (data?.id === id || !data?.id)) load();
+      // resync : des événements ont pu être manqués pendant une coupure SSE
+      // (fin de rendu notamment) : le travail est rechargé.
+      if (type === 'resync' || (type === 'job.updated' && (data?.id === id || !data?.id))) load();
     });
     return off;
   });
@@ -41,29 +50,8 @@
     }
   }
 
-  // Retire une séquence UTF-8 incomplète en fin de tampon (au plus 3 octets).
-  function trimIncompleteUtf8(b) {
-    for (let back = 1; back <= Math.min(3, b.length); back++) {
-      const c = b[b.length - back];
-      if ((c & 0xc0) === 0x80) continue; // octet de continuation : remonter
-      const need = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
-      return need > back ? b.subarray(0, b.length - back) : b;
-    }
-    return b;
-  }
-
-  // Texte « imprimable » : ASCII visible, tabulations et sauts de ligne, ou UTF-8 valide.
-  const asText = $derived.by(() => {
-    if (!bytes) return null;
-    try {
-      // Un aperçu coupé à la limite peut finir au milieu d'un caractère UTF-8 : on retire cette fin incomplète.
-      const s = new TextDecoder('utf-8', { fatal: true }).decode(trimIncompleteUtf8(bytes));
-      // eslint-disable-next-line no-control-regex
-      return /[\x00-\x08\x0e-\x1f\x7f]/.test(s) ? null : s;
-    } catch {
-      return null;
-    }
-  });
+  // Texte « imprimable » des premiers octets, sinon null (vue hexadécimale).
+  const asText = $derived(decodeText(bytes));
 
   const hexLines = $derived.by(() => {
     if (!bytes) return '';
@@ -101,7 +89,7 @@
   <div class="row" style="margin-bottom:1rem">
     <span class="pill {job.status}">{STATUS_LABELS[job.status] ?? job.status}</span>
     {#if job.truncated}<span class="pill warn">tronqué</span>{/if}
-    <a class="btn" href={api.rawUrl(job.id)} download>Télécharger</a>
+    <a class="btn" href={api.downloadUrl(job.id)} download>Télécharger</a>
     <button class="danger" onclick={remove}>Supprimer</button>
   </div>
   <dl class="meta">
@@ -124,11 +112,7 @@
   </div>
   <div role="tabpanel" id="panel" aria-labelledby={'tab-' + tab}>
     {#if tab === 'render'}
-      {#if job.renderable}
-        <p class="muted">Rendu indisponible dans cette variante.</p>
-      {:else}
-        <p class="muted">Aperçu disponible dans une prochaine version</p>
-      {/if}
+      <RenderPanel {job} {variant} />
     {:else if tab === 'raw'}
       {#if rawLoading}
         <p class="muted">Chargement…</p>
