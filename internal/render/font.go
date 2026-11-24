@@ -38,8 +38,7 @@ type glyphKey struct {
 	sx, sy int
 }
 
-// glyphMask est un glyphe binaire aux dimensions de sa cellule (w × h), ou
-// nil pour une rune absente de la police.
+// glyphMask est un glyphe binaire aux dimensions de sa cellule (w × h).
 type glyphMask struct {
 	w, h int
 	bits []bool
@@ -132,12 +131,16 @@ func glyph(r rune, sx, sy int) *glyphMask {
 		return m
 	}
 	m := rasterize(r, GlyphWidth*sx, GlyphHeight*sy)
-	if m != nil {
-		if cachedPixels+m.w*m.h > maxCachedPixels {
-			glyphs, cachedPixels = map[glyphKey]*glyphMask{}, 0
-		}
-		cachedPixels += m.w * m.h
+	if m == nil {
+		// Rune absente : pas mise en cache (une entrée hostile peut en
+		// contenir un nombre illimité de distinctes), la recherche dans la
+		// table cmap suffit à la rejeter la fois suivante.
+		return nil
 	}
+	if cachedPixels+m.w*m.h > maxCachedPixels {
+		glyphs, cachedPixels = map[glyphKey]*glyphMask{}, 0
+	}
+	cachedPixels += m.w * m.h
 	glyphs[key] = m
 	return m
 }
