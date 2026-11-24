@@ -26,6 +26,7 @@ import (
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/raw"
 	"github.com/printpit/printpit/internal/render"
+	"github.com/printpit/printpit/internal/render/raster"
 	"github.com/printpit/printpit/internal/services"
 	"github.com/printpit/printpit/internal/snmp"
 	"github.com/printpit/printpit/internal/store"
@@ -132,6 +133,8 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	}
 	// File de rendu des aperçus ; les moteurs s'enregistrent dans le registre.
 	renderers := render.NewRegistry()
+	renderers.Register(printer.LangPWGRaster, raster.PWG{})
+	renderers.Register(printer.LangURF, raster.URF{})
 	renderQueue := render.NewQueue(renderers, jobs, printers, st, render.QueueOptions{
 		Workers:  cfg.RenderWorkers,
 		Timeout:  cfg.RenderTimeout,
