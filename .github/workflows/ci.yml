@@ -147,16 +147,26 @@ jobs:
           docker logs printpit >&2
           echo "Printpit n'a pas démarré" >&2
           exit 1
+      # shell: bash (-eo pipefail) : le code de sortie d'ipptool n'est pas
+      # masqué par celui de tee.
       - name: ipptool en ipp://
+        shell: bash
         run: scripts/ipptool ipp://127.0.0.1:631/ipp/print/bureau | tee ipp.log
       - name: ipptool en ipps://
+        shell: bash
         run: scripts/ipptool ipps://127.0.0.1:631/ipp/print/bureau | tee ipps.log
-      - name: Aucun test en échec
+      - name: Aucun test en échec, au moins un test réussi par journal
         run: |
           if grep -F '[FAIL]' ipp.log ipps.log; then
             echo "Au moins un test ipptool est en échec" >&2
             exit 1
           fi
+          for log in ipp.log ipps.log; do
+            if ! grep -qF '[PASS]' "$log"; then
+              echo "$log : aucun résultat de test ipptool" >&2
+              exit 1
+            fi
+          done
       - name: Journal de Printpit
         if: failure()
         run: docker logs printpit
