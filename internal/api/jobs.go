@@ -150,6 +150,7 @@ func (s *server) jobRaw(w http.ResponseWriter, r *http.Request) {
 	if j.Language == printer.LangPDF {
 		ctype = "application/pdf"
 	}
+	untrustedHeaders(w)
 	w.Header().Set("Content-Type", ctype)
 	if r.URL.Query().Get("download") == "1" {
 		ext, ok := rawExts[j.Language]

@@ -78,3 +78,24 @@ func TestRenderAPI(t *testing.T) {
 	assert.Equal(t, "failed", body["renderStatus"])
 	assert.Equal(t, "en-tête raster invalide", body["renderError"])
 }
+
+// Le brut et les pages rendues sont des contenus non fiables : jamais
+// interprétés comme une page du site (pas de reniflage, document isolé).
+func TestUntrustedContentHeaders(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.deps.Jobs.SetRenderer(&textRenderer{})
+	j := e.ingest(t, "p", "<html><script>alert(1)</script></html>")
+	require.NoError(t, e.st.WritePage(j.ID, 1, strings.NewReader("\x89PNG-page-1")))
+	require.NoError(t, e.deps.Jobs.FinishRender(context.Background(), j.ID, 1, "", false))
+
+	for _, p := range []string{
+		"/api/v1/jobs/" + j.ID + "/raw",
+		"/api/v1/jobs/" + j.ID + "/raw?download=1",
+		"/api/v1/jobs/" + j.ID + "/render/1",
+	} {
+		resp, _ := e.do(t, "GET", p, "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, p)
+		assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"), p)
+		assert.Equal(t, "sandbox", resp.Header.Get("Content-Security-Policy"), p)
+	}
+}

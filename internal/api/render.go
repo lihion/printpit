@@ -45,6 +45,18 @@ func (s *server) render(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rc.Close()
+	untrustedHeaders(w)
 	w.Header().Set("Content-Type", "image/png")
 	_, _ = io.Copy(w, rc)
+}
+
+// untrustedHeaders protège une réponse au contenu fourni par un client (brut
+// capturé, page rendue depuis ce brut) : le navigateur ne renifle pas son type
+// (nosniff) et, ouverte comme document, elle est isolée de l'origine du site
+// (CSP sandbox : ni script ni accès aux cookies). Sans effet sur un <img>
+// ni sur une lecture par fetch (pdf.js), la CSP d'une réponse ne
+// s'appliquant qu'aux documents et workers créés à partir d'elle.
+func untrustedHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 }
