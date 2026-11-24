@@ -2,6 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -145,6 +149,32 @@ func TestListJobsFilterAndOrder(t *testing.T) {
 	got, _, err = s.ListJobs(ctx, job.Filter{Status: job.StatusRejected})
 	require.NoError(t, err)
 	require.Empty(t, got)
+}
+
+func TestJobsFilterProtocol(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	base := time.Now().UTC().Add(-time.Hour)
+	for i, proto := range []string{"raw", "ipp", "ipps", "lpd", "ipp"} {
+		j := newJob(fmt.Sprintf("J%d", i), "p", base.Add(time.Duration(i)*time.Minute))
+		j.Protocol = proto
+		require.NoError(t, s.InsertJob(ctx, j))
+	}
+
+	got, total, err := s.ListJobs(ctx, job.Filter{Protocol: "ipp"})
+	require.NoError(t, err)
+	require.Equal(t, 2, total)
+	require.Equal(t, []string{"J4", "J1"}, ids(got))
+
+	got, total, err = s.ListJobs(ctx, job.Filter{Protocol: "lpd"})
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Equal(t, []string{"J3"}, ids(got))
+
+	got, total, err = s.ListJobs(ctx, job.Filter{})
+	require.NoError(t, err)
+	require.Equal(t, 5, total)
+	require.Len(t, got, 5)
 }
 
 func ids(js []job.Job) []string {
@@ -292,4 +322,125 @@ func TestDeleteAllJobsKeepsInFlightBlob(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rc.Close())
 	require.NoError(t, s.InsertJob(ctx, newJob("NEW", "p", time.Now())))
+}
+
+func TestMigration2NumbersExistingJobs(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "jobs"), 0o755))
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "printpit.db"))
+	require.NoError(t, err)
+	_, err = db.Exec(migrations[0])
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (1)`)
+	require.NoError(t, err)
+	for _, id := range []string{"A1", "B2"} {
+		_, err = db.Exec(`INSERT INTO jobs (id, printer, status, language, received_at, data) VALUES (?, 'p', 'completed', 'zpl', 1, '{"id":"`+id+`"}')`, id)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	s, err := Open(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := context.Background()
+	a, err := s.GetJob(ctx, "A1")
+	require.NoError(t, err)
+	b, err := s.GetJob(ctx, "B2")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, a.Number)
+	require.EqualValues(t, 2, b.Number)
+	max, err := s.MaxNumber(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, max)
+}
+
+func TestGetJobByNumber(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	max, err := s.MaxNumber(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, max)
+
+	j := newJob("J1", "p", time.Now())
+	j.Number = 7
+	require.NoError(t, s.InsertJob(ctx, j))
+	got, err := s.GetJobByNumber(ctx, 7)
+	require.NoError(t, err)
+	require.Equal(t, "J1", got.ID)
+	require.EqualValues(t, 7, got.Number)
+
+	list, _, err := s.ListJobs(ctx, job.Filter{})
+	require.NoError(t, err)
+	require.EqualValues(t, 7, list[0].Number)
+
+	_, err = s.GetJobByNumber(ctx, 8)
+	require.ErrorIs(t, err, ErrNotFound)
+
+	dup := newJob("J2", "p", time.Now())
+	dup.Number = 7
+	require.Error(t, s.InsertJob(ctx, dup))
+}
+
+func TestUpdateJobKeepsNumber(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	j := newJob("J1", "p", time.Now())
+	j.Number = 5
+	require.NoError(t, s.InsertJob(ctx, j))
+	j.Number = 0
+	j.Status = job.StatusHeld
+	require.NoError(t, s.UpdateJob(ctx, j))
+	got, err := s.GetJobByNumber(ctx, 5)
+	require.NoError(t, err)
+	require.Equal(t, job.StatusHeld, got.Status)
+}
+
+// failAfter rend data puis l'erreur err.
+type failAfter struct {
+	data string
+	err  error
+}
+
+func (f *failAfter) Read(p []byte) (int, error) {
+	if f.data == "" {
+		return 0, f.err
+	}
+	n := copy(p, f.data)
+	f.data = f.data[n:]
+	return n, nil
+}
+
+func TestWriteRawReadErrorKeepsPartial(t *testing.T) {
+	s := newStore(t)
+	cause := errors.New("coupure")
+	size, _, err := s.WriteRaw("J1", &failAfter{data: "abc", err: cause}, 100)
+	require.ErrorIs(t, err, cause)
+	require.Equal(t, int64(3), size)
+	rc, err := s.OpenRaw("J1")
+	require.NoError(t, err)
+	data, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	require.Equal(t, "abc", string(data))
+	require.NoError(t, s.RemoveRaw("J1"))
+	_, err = s.OpenRaw("J1")
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestUpdateJobIfStatus(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	j := newJob("J1", "p", time.Now())
+	j.Status = job.StatusHeld
+	require.NoError(t, s.InsertJob(ctx, j))
+	j.Status = job.StatusCanceled
+	applied, err := s.UpdateJobIfStatus(ctx, j, job.StatusHeld)
+	require.NoError(t, err)
+	require.True(t, applied)
+	j.Status = job.StatusCompleted
+	applied, err = s.UpdateJobIfStatus(ctx, j, job.StatusHeld)
+	require.NoError(t, err)
+	require.False(t, applied)
+	got, err := s.GetJob(ctx, "J1")
+	require.NoError(t, err)
+	require.Equal(t, job.StatusCanceled, got.Status)
 }

@@ -3,15 +3,18 @@ package api
 import (
 	"crypto/subtle"
 	"net/http"
+
+	"github.com/printpit/printpit/internal/webui"
 )
 
-// basicAuth protège tout sauf /api/v1/health quand user est non vide.
+// basicAuth protège tout sauf /api/v1/health et l'icône d'imprimante (lue sans
+// identifiants par les clients IPP, printer-icons) quand user est non vide.
 func basicAuth(user, pass string, next http.Handler) http.Handler {
 	if user == "" {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/health" {
+		if r.URL.Path == "/api/v1/health" || r.URL.Path == webui.IconPath {
 			next.ServeHTTP(w, r)
 			return
 		}

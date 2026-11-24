@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -9,12 +10,12 @@ import (
 )
 
 // env construit une fonction getenv à partir d'une table.
-func env(m map[string]string) func(string) string {
-	return func(k string) string { return m[k] }
+func env(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
 }
 
 func TestLoadDefaults(t *testing.T) {
-	c, err := Load(func(string) string { return "" })
+	c, err := Load(env(nil))
 	require.NoError(t, err)
 	assert.Equal(t, "/data", c.DataDir)
 	assert.Equal(t, ":8631", c.UIAddr)
@@ -35,4 +36,49 @@ func TestLoadAuthAndInvalid(t *testing.T) {
 	assert.ErrorContains(t, err, "PRINTPIT_UI_AUTH")
 	_, err = Load(env(map[string]string{"PRINTPIT_RAW_IDLE_TIMEOUT": "abc"}))
 	assert.ErrorContains(t, err, "PRINTPIT_RAW_IDLE_TIMEOUT")
+}
+
+func TestLoadNetworkDefaults(t *testing.T) {
+	c, err := Load(env(map[string]string{"PRINTPIT_HOSTNAME": "Mon-Hote.Example.COM"}))
+	require.NoError(t, err)
+	assert.Equal(t, ":631", c.IPPAddr)
+	assert.Equal(t, ":515", c.LPDAddr)
+	assert.Equal(t, ":161", c.SNMPAddr)
+	assert.True(t, c.MDNS)
+	assert.Empty(t, c.MDNSIface)
+	assert.Empty(t, c.TLSCert)
+	assert.Empty(t, c.TLSKey)
+	assert.Equal(t, "public", c.SNMPCommunity)
+	assert.Equal(t, "mon-hote", c.Hostname)
+	assert.Equal(t, "printpit", c.MDNSHost)
+
+	c, err = Load(env(map[string]string{"PRINTPIT_MDNS_HOST": "Imprimantes"}))
+	require.NoError(t, err)
+	assert.Equal(t, "imprimantes", c.MDNSHost)
+	for _, bad := range []string{"a.b", "-a", "a-", "a b", "é", "a_b", strings.Repeat("a", 64)} {
+		_, err = Load(env(map[string]string{"PRINTPIT_MDNS_HOST": bad}))
+		assert.ErrorContains(t, err, "PRINTPIT_MDNS_HOST", bad)
+	}
+
+	c, err = Load(env(nil))
+	require.NoError(t, err)
+	assert.NotEmpty(t, c.Hostname)
+	assert.NotContains(t, c.Hostname, ".")
+
+	c, err = Load(env(map[string]string{"PRINTPIT_MDNS": "false", "PRINTPIT_LPD_ADDR": "", "PRINTPIT_IPP_ADDR": ":6310"}))
+	require.NoError(t, err)
+	assert.False(t, c.MDNS)
+	assert.Empty(t, c.LPDAddr, "adresse définie et vide = désactivé")
+	assert.Equal(t, ":515", mustLoad(t, env(nil)).LPDAddr, "non définie = défaut")
+	assert.Equal(t, ":6310", c.IPPAddr)
+
+	_, err = Load(env(map[string]string{"PRINTPIT_MDNS": "peut-être"}))
+	require.ErrorContains(t, err, "PRINTPIT_MDNS")
+}
+
+func mustLoad(t *testing.T, l func(string) (string, bool)) Config {
+	t.Helper()
+	c, err := Load(l)
+	require.NoError(t, err)
+	return c
 }

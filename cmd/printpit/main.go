@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -17,10 +19,16 @@ import (
 	"github.com/printpit/printpit/internal/api"
 	"github.com/printpit/printpit/internal/config"
 	"github.com/printpit/printpit/internal/events"
+	"github.com/printpit/printpit/internal/ipp"
 	"github.com/printpit/printpit/internal/job"
+	"github.com/printpit/printpit/internal/lpd"
+	"github.com/printpit/printpit/internal/mdns"
 	"github.com/printpit/printpit/internal/printer"
 	"github.com/printpit/printpit/internal/raw"
+	"github.com/printpit/printpit/internal/services"
+	"github.com/printpit/printpit/internal/snmp"
 	"github.com/printpit/printpit/internal/store"
+	"github.com/printpit/printpit/internal/tlsmux"
 	"github.com/printpit/printpit/internal/webui"
 )
 
@@ -43,7 +51,7 @@ func main() {
 		return
 	}
 
-	cfg, err := config.Load(os.Getenv)
+	cfg, err := config.Load(os.LookupEnv)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "printpit : configuration invalide : %v\n", err)
 		os.Exit(1)
@@ -118,6 +126,17 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		}
 	}
 	jobs := job.NewService(st, printers, bus, cfg.MaxJobSize, time.Now)
+	if err := jobs.Init(ctx); err != nil {
+		return err
+	}
+
+	// Certificat TLS : une erreur (fichiers fournis illisibles) est fatale au démarrage.
+	var tlsCfg *tls.Config
+	if cfg.IPPAddr != "" {
+		if tlsCfg, err = tlsmux.LoadOrCreate(cfg.DataDir, cfg.TLSCert, cfg.TLSKey, cfg.Hostname, cfg.MDNSHost+".local"); err != nil {
+			return err
+		}
+	}
 
 	// Le gestionnaire RAW et la purge s'arrêtent avec runCtx.
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -140,6 +159,9 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 		wg.Wait()
 	}()
 
+	// État des services réseau (chaque service renseigne son entrée au démarrage).
+	svc := services.NewRegistry()
+
 	ln, err := net.Listen("tcp", cfg.UIAddr)
 	if err != nil {
 		return fmt.Errorf("écoute de l'IHM sur %s : %w", cfg.UIAddr, err)
@@ -153,6 +175,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 			Jobs:     jobs,
 			Raw:      rawMgr,
 			Bus:      bus,
+			Services: svc,
 			AuthUser: cfg.UIAuthUser,
 			AuthPass: cfg.UIAuthPass,
 		}, webui.Handler()),
@@ -161,6 +184,118 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
+
+	// Serveur IPP/IPPS sur un port unique ; un échec d'écoute est signalé sans arrêter le reste.
+	var ippSrv *http.Server
+	ippPort := 0 // port annoncé en mDNS ; 0 tant que IPP n'écoute pas
+	if cfg.IPPAddr == "" {
+		svc.Set("ipp", services.Status{})
+	} else {
+		adminPort := 0
+		if _, p, e := net.SplitHostPort(cfg.UIAddr); e == nil {
+			adminPort, _ = strconv.Atoi(p)
+		}
+		ippHandler := ipp.NewServer(printers, jobs, cfg.DataDir, cfg.MaxJobSize, cfg.Hostname, adminPort, logger)
+		if ippLn, e := tlsmux.Listen(cfg.IPPAddr, tlsCfg); e != nil {
+			logger.Error("écoute IPP impossible", "adresse", cfg.IPPAddr, "erreur", e)
+			svc.Set("ipp", services.Status{Enabled: true, Addr: cfg.IPPAddr, Error: e.Error()})
+		} else {
+			ippSrv = &http.Server{
+				Handler:           ippHandler.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+				MaxHeaderBytes:    1 << 20,
+				BaseContext:       func(net.Listener) context.Context { return baseCtx },
+				ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelDebug),
+			}
+			if ta, ok := ippLn.Addr().(*net.TCPAddr); ok {
+				ippPort = ta.Port
+			}
+			svc.Set("ipp", services.Status{Enabled: true, Listening: true, Addr: ippLn.Addr().String()})
+			logger.Info("IPP/IPPS à l'écoute", "adresse", ippLn.Addr().String())
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				ippHandler.Run(runCtx)
+			}()
+			go func() {
+				defer wg.Done()
+				if e := ippSrv.Serve(ippLn); !errors.Is(e, http.ErrServerClosed) {
+					logger.Error("serveur IPP arrêté", "erreur", e)
+					svc.Set("ipp", services.Status{Enabled: true, Addr: cfg.IPPAddr, Error: e.Error()})
+				}
+			}()
+		}
+	}
+
+	// Serveur LPD (RFC 1179) ; un échec d'écoute est signalé sans arrêter le reste.
+	lpdPort := 0 // port annoncé en mDNS ; 0 tant que LPD n'écoute pas
+	if cfg.LPDAddr == "" {
+		svc.Set("lpd", services.Status{})
+	} else if lpdLn, e := net.Listen("tcp", cfg.LPDAddr); e != nil {
+		logger.Error("écoute LPD impossible", "adresse", cfg.LPDAddr, "erreur", e)
+		svc.Set("lpd", services.Status{Enabled: true, Addr: cfg.LPDAddr, Error: e.Error()})
+	} else {
+		if ta, ok := lpdLn.Addr().(*net.TCPAddr); ok {
+			lpdPort = ta.Port
+		}
+		svc.Set("lpd", services.Status{Enabled: true, Listening: true, Addr: lpdLn.Addr().String()})
+		logger.Info("LPD à l'écoute", "adresse", lpdLn.Addr().String())
+		lpdSrv := lpd.NewServer(printers, jobs, cfg.DataDir, cfg.MaxJobSize, cfg.RawIdleTimeout, logger)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if e := lpdSrv.Serve(runCtx, lpdLn); e != nil {
+				logger.Error("serveur LPD arrêté", "erreur", e)
+				svc.Set("lpd", services.Status{Enabled: true, Addr: cfg.LPDAddr, Error: e.Error()})
+			}
+		}()
+	}
+
+	// Agent SNMP (v1/v2c, lecture seule) ; un échec d'écoute est signalé sans arrêter le reste.
+	if cfg.SNMPAddr == "" {
+		svc.Set("snmp", services.Status{})
+	} else if snmpConn, e := net.ListenPacket("udp", cfg.SNMPAddr); e != nil {
+		logger.Error("écoute SNMP impossible", "adresse", cfg.SNMPAddr, "erreur", e)
+		svc.Set("snmp", services.Status{Enabled: true, Addr: cfg.SNMPAddr, Error: e.Error()})
+	} else {
+		svc.Set("snmp", services.Status{Enabled: true, Listening: true, Addr: snmpConn.LocalAddr().String()})
+		logger.Info("SNMP à l'écoute", "adresse", snmpConn.LocalAddr().String())
+		agent := snmp.NewAgent(printers, cfg.SNMPCommunity, logger)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if e := agent.Serve(runCtx, snmpConn); e != nil {
+				logger.Error("agent SNMP arrêté", "erreur", e)
+				svc.Set("snmp", services.Status{Enabled: true, Addr: cfg.SNMPAddr, Error: e.Error()})
+			}
+		}()
+	}
+
+	// Annonces mDNS / DNS-SD.
+	if !cfg.MDNS {
+		svc.Set("mdns", services.Status{})
+	} else {
+		uiPort := ""
+		if _, p, e := net.SplitHostPort(cfg.UIAddr); e == nil {
+			uiPort = p
+		}
+		adminURL := "http://" + net.JoinHostPort(cfg.MDNSHost+".local", uiPort)
+		responder := mdns.NewResponder(cfg.MDNSHost, cfg.MDNSIface, logger)
+		adv := mdns.NewAdvertiser(printers, bus, responder, mdns.Ports{IPP: ippPort, LPD: lpdPort}, adminURL, logger)
+		adv.OnStatus = func(listening bool, errMsg string) {
+			svc.Set("mdns", services.Status{Enabled: true, Listening: listening, Error: errMsg})
+		}
+		responder.OnFailure = func(err error) {
+			svc.Set("mdns", services.Status{Enabled: true, Error: err.Error()})
+		}
+		svc.Set("mdns", services.Status{Enabled: true})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = adv.Run(runCtx) // retire les annonces (goodbye) avant la fermeture du socket
+			_ = responder.Close()
+		}()
+	}
 
 	addr := ln.Addr().String()
 	logger.Info("Printpit démarré",
@@ -192,6 +327,11 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, ready func
 	defer cancelShut()
 	if e := srv.Shutdown(shutCtx); e != nil && firstErr == nil {
 		firstErr = fmt.Errorf("arrêt du serveur HTTP : %w", e)
+	}
+	if ippSrv != nil {
+		if e := ippSrv.Shutdown(shutCtx); e != nil && firstErr == nil {
+			firstErr = fmt.Errorf("arrêt du serveur IPP : %w", e)
+		}
 	}
 	cancelRun()
 	wg.Wait()

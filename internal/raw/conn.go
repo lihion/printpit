@@ -2,8 +2,10 @@ package raw
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"regexp"
 	"time"
 
@@ -95,6 +97,7 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 		st      ConnState
 		pending []byte
 		run     *ingestRun
+		cut     error // coupure du flux (RST…) : travail enregistré rejeté
 		buf     = make([]byte, readChunk)
 	)
 	start := func() {
@@ -107,6 +110,9 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 		// À l'arrêt, l'échéance est ramenée à celle posée par shutdown.
 		_ = conn.SetReadDeadline(m.readDeadline())
 		n, err := conn.Read(buf)
+		if interrupted(err) {
+			cut = err
+		}
 		if n > 0 {
 			chunk := buf[:n]
 			// État courant : une panne posée en cours de connexion doit se refléter.
@@ -157,9 +163,26 @@ func (m *Manager) handle(slug string, conn net.Conn) {
 		}
 		start()
 	}
-	run.pw.Close()
+	if cut != nil {
+		// Les octets reçus sont conservés ; Ingest enregistre le travail rejeté
+		// (« Flux interrompu après N octets »).
+		run.pw.CloseWithError(cut)
+	} else {
+		run.pw.Close()
+	}
 	<-run.done
 	m.report(slug, run)
+}
+
+// interrupted indique une vraie coupure de lecture. La fin normale d'un travail
+// Raw est la fermeture par le client (EOF) ou le délai d'inactivité (échéance,
+// y compris celle de l'arrêt du serveur) : elles ne sont pas des coupures.
+func interrupted(err error) bool {
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return false
+	}
+	var ne net.Error
+	return !errors.As(err, &ne) || !ne.Timeout()
 }
 
 // consumeFault retourne la panne à appliquer au travail qui démarre (consommée

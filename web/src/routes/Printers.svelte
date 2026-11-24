@@ -2,6 +2,9 @@
   import { onMount } from 'svelte';
   import { api, onEvent } from '../lib/api.js';
   import PrinterForm from './PrinterForm.svelte';
+  import { services, refreshServices } from '../lib/services.svelte.js';
+  import { printerUris } from '../lib/uris.js';
+  import { copyText } from '../lib/clipboard.js';
 
   const FAULTS = [
     ['offline', 'Hors ligne'],
@@ -31,19 +34,18 @@
   }
   onMount(() => {
     load();
+    refreshServices();
     return onEvent((t) => (t.startsWith('printer') || t === 'resync') && load());
   });
 
-  const uri = (p) => `socket://${location.hostname}:${p.raw.port}`;
+  const uris = (p) => printerUris(p, services.data, location.hostname);
 
-  async function copy(text) {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = text;
-      setTimeout(() => (copied = ''), 1500);
-    } catch {
-      error = 'Copie impossible : sélectionnez l\'URI manuellement.';
-    }
+  // Copie d'une URI ; sur HTTP non sécurisé, repli par sélection du texte.
+  async function copy(id, text, el) {
+    const r = await copyText(text, el);
+    copied = r === 'failed' ? '' : `${id}:${r}`;
+    if (r === 'failed') error = "Copie impossible : sélectionnez l'URI manuellement.";
+    setTimeout(() => (copied = ''), 2500);
   }
 
   async function act(fn) {
@@ -100,11 +102,21 @@
           {#if p.origin === 'config'}<span class="pill neutral">config</span>{/if}
         </h2>
         <div class="muted">{[p.make, p.model].filter(Boolean).join(' ')} · <code>{p.slug}</code></div>
+        {#each uris(p) as u (u.id)}
+          {#if u.uri}
+            <div class="row uri">
+              <span class="muted">{u.label}</span>
+              <code id="uri-{p.slug}-{u.id}">{u.uri}</code>
+              <button onclick={(e) => copy(`${p.slug}-${u.id}`, u.uri, e.currentTarget.previousElementSibling)} aria-label={`Copier l'URI ${u.label} de ${p.name}`}>
+                {copied === `${p.slug}-${u.id}:copied` ? 'Copié' : 'Copier'}
+              </button>
+              {#if copied === `${p.slug}-${u.id}:selected`}<span class="muted" role="status">Sélectionné : Ctrl+C pour copier</span>{/if}
+            </div>
+          {:else}
+            <div class="row uri off"><span>{u.label}</span> <span>indisponible : {u.reason}</span></div>
+          {/if}
+        {/each}
         {#if p.raw.enabled}
-          <div class="row">
-            <code>{uri(p)}</code>
-            <button onclick={() => copy(uri(p))} aria-label={`Copier l'URI de ${p.name}`}>{copied === uri(p) ? 'Copié' : 'Copier'}</button>
-          </div>
           {#if p.listener?.listening}
             <div><span class="pill ok">à l'écoute</span> <span class="muted mono">{p.listener.addr}</span></div>
           {:else}

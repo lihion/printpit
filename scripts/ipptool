@@ -1,0 +1,148 @@
+#!/bin/sh
+# Conformité IPP : exécute ipptool (CUPS) dans un conteneur Debian jetable.
+#
+# Usage : scripts/ipptool [options ipptool…] <uri> [test…]
+#   scripts/ipptool ipp://127.0.0.1:631/ipp/print/bureau
+#   scripts/ipptool ipps://127.0.0.1:631/ipp/print/bureau ipp-everywhere.test
+#   scripts/ipptool -f doc.pdf ipp://127.0.0.1:631/ipp/print/bureau print-job.test
+#
+# - Test par défaut : ipp-everywhere.test, fourni par cups-ipp-utils sous
+#   /usr/share/cups/ipptool/. S'il est absent du paquet, il est récupéré dans
+#   les sources CUPS (examples/<test>) de la version du paquet, et c'est signalé.
+# - « -V 2.0 » et « -t » sont ajoutés s'ils manquent ; sans aucune option : « -V 2.0 -tv ».
+# - Code 2 : usage incorrect ; code 3 : installation d'ipptool impossible.
+# - Sans « -f », un PDF A4 d'une page est fourni (les suites ipp-1.1/2.0 et
+#   ipp-everywhere impriment le fichier passé par -f).
+# - Le répertoire courant est monté en lecture seule sous /work : les chemins
+#   relatifs (fichier -f, tests locaux) y sont résolus.
+# Le code de sortie est celui d'ipptool.
+set -eu
+
+usage() {
+  echo "usage : $0 [options ipptool…] <uri> [test…]" >&2
+  exit 2
+}
+
+# Options ipptool : tout ce qui précède l'URI ; -f, -d, -V, -T, -i, -n, -P
+# consomment une valeur.
+opts=""
+has_f=0
+has_V=0
+has_t=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -f|-d|-V|-T|-i|-n|-P)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "$0 : l'option $1 attend une valeur" >&2
+        usage
+      fi
+      [ "$1" = -f ] && has_f=1
+      [ "$1" = -V ] && has_V=1
+      opts="$opts $1 $2"
+      shift 2 ;;
+    -*)
+      # Grappe d'options sans valeur (ex. -tv, -tI) : -t = rapport de test.
+      case "$1" in -*t*) has_t=1 ;; esac
+      opts="$opts $1"
+      shift ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 1 ] || usage
+uri=$1
+shift
+# -V 2.0 (suites ipp-2.0 / ipp-everywhere) et -t sont ajoutés s'ils manquent ;
+# -v (détail des attributs) seulement si aucune option n'est donnée.
+[ -n "$opts" ] || opts="-v"
+[ "$has_t" -eq 1 ] || opts="-t $opts"
+[ "$has_V" -eq 1 ] || opts="-V 2.0 $opts"
+if [ "$has_f" -eq 0 ]; then
+  opts="$opts -f /tmp/printpit-test.pdf"
+fi
+if [ $# -eq 0 ]; then
+  set -- ipp-everywhere.test
+fi
+
+# Script exécuté dans le conteneur : installation, PDF de test, récupération
+# éventuelle des fichiers de test, puis ipptool.
+# shellcheck disable=SC2016
+inner='
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+if ! { apt-get update -qq && apt-get install -y -qq --no-install-recommends cups-ipp-utils ca-certificates curl; } >/tmp/apt.log 2>&1; then
+  cat /tmp/apt.log >&2
+  echo "printpit : installation de cups-ipp-utils impossible (accès réseau aux dépôts Debian ?)" >&2
+  exit 3
+fi
+base64 -d >/tmp/printpit-test.pdf <<EOF
+JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2Jq
+CjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2Jq
+CjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA1OTUg
+ODQyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4g
+Pj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCAzOSA+PgpzdHJlYW0KQlQgL0YxIDI0IFRm
+IDcyIDc3MCBUZCAoUHJpbnRwaXQpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAv
+VHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2Jq
+CnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAw
+MDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAw
+MDAwMzMwIDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhy
+ZWYKNDAwCiUlRU9GCg==
+EOF
+ver=$(dpkg-query -W -f "\${Version}" cups-ipp-utils | sed "s/-.*//; s/^[0-9]*://")
+src="https://raw.githubusercontent.com/OpenPrinting/cups/v$ver/examples"
+# Copie de travail des suites du paquet (INCLUDE relatifs conservés).
+dir=/tmp/ipptool
+cp -r /usr/share/cups/ipptool "$dir"
+uri=$1; opts=$2; shift 2
+tests=""
+for t in "$@"; do
+  case "$t" in
+    */*) ;;
+    *.test)
+      if [ -f "/work/$t" ]; then
+        t=/work/$t
+      else
+        if [ ! -f "$dir/$t" ]; then
+          echo "printpit : $t absent du paquet, récupéré depuis CUPS v$ver (examples/$t)" >&2
+          curl -fsSL "$src/$t" -o "$dir/$t"
+        fi
+        t=$dir/$t
+      fi ;;
+  esac
+  tests="$tests $t"
+done
+# Documents d exemple (FILE sans SKIP-IF-MISSING) absents du paquet Debian :
+# récupérés dans les sources CUPS de la même version (cache dans un volume).
+mkdir -p "/cache/$ver"
+for f in $(cat "$dir"/*.test | sed -n "s/^[[:space:]]*FILE[[:space:]]\{1,\}\([^\$][^[:space:]]*\).*/\1/p" | sort -u); do
+  case "$f" in */*) continue ;; esac # échantillons PWG : voir plus bas
+  [ -f "$dir/$f" ] && continue
+  if [ ! -s "/cache/$ver/$f" ]; then
+    echo "printpit : document d exemple $f récupéré depuis CUPS v$ver (examples/$f)" >&2
+    curl -fsSL "$src/$f" -o "/cache/$ver/$f" || { echo "printpit : $f introuvable" >&2; rm -f "/cache/$ver/$f"; continue; }
+  fi
+  cp "/cache/$ver/$f" "$dir/$f"
+done
+# ipptool 2.4 vérifie la lisibilité de FILE à l analyse, avant SKIP-IF-MISSING :
+# un échantillon absent (ex. pwg-raster-samples-*, téléchargés à part depuis le
+# PWG) interromprait la suite. Les blocs concernés sont retirés, ce qui revient
+# au saut voulu par SKIP-IF-MISSING, et leur nombre est signalé.
+for f in "$dir"/*.test; do
+  awk -v dir="$dir" "
+    /^[{]/ { inb = 1; buf = \"\"; miss = 0 }
+    inb {
+      buf = buf \$0 \"\\n\"
+      if (\$1 == \"SKIP-IF-MISSING\" && system(\"test -r \" dir \"/\" \$2) != 0) miss = 1
+      if (\$0 ~ /^[}]/) { inb = 0; if (miss) dropped++; else printf \"%s\", buf }
+      next
+    }
+    { print }
+    END { if (dropped) printf \"printpit : %d tests de %s sautés (échantillon absent, SKIP-IF-MISSING)\\n\", dropped, FILENAME > \"/dev/stderr\" }
+  " "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+done
+cd /work
+# shellcheck disable=SC2086
+exec ipptool $opts "$uri" $tests
+'
+
+exec docker run --rm --network host -v "$PWD":/work:ro -v printpit-ipptool:/cache debian:stable-slim \
+  sh -c "$inner" ipptool "$uri" "$opts" "$@"

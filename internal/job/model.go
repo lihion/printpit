@@ -14,11 +14,13 @@ const (
 	StatusCompleted Status = "completed"
 	StatusHeld      Status = "held"
 	StatusRejected  Status = "rejected"
+	StatusCanceled  Status = "canceled" // annulé par le client (depuis « held » uniquement)
 )
 
 // Job est un travail d'impression capturé.
 type Job struct {
-	ID             string            `json:"id"` // ULID
+	ID             string            `json:"id"`     // ULID
+	Number         int64             `json:"number"` // entier croissant unique : job-id IPP, numéro LPD
 	PrinterSlug    string            `json:"printer"`
 	Protocol       string            `json:"protocol"` // "raw" (plan 1), "ipp", "ipps", "lpd" (plan 2)
 	ClientAddr     string            `json:"client"`
@@ -39,6 +41,7 @@ type Job struct {
 // Limit à 0 = pas de limite.
 type Filter struct {
 	Printer, Language string
+	Protocol          string // "raw", "ipp", "ipps" ou "lpd"
 	Status            Status
 	Since, Until      time.Time
 	Limit, Offset     int

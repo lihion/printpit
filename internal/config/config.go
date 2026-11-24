@@ -3,6 +3,8 @@ package config
 
 import (
 	"fmt"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -19,11 +21,27 @@ type Config struct {
 	MaxJobs        int           // PRINTPIT_MAX_JOBS
 	MaxAge         time.Duration // PRINTPIT_MAX_AGE (0 = désactivé)
 	MaxJobSize     int64         // PRINTPIT_MAX_JOB_SIZE, en octets
+
+	IPPAddr       string // PRINTPIT_IPP_ADDR (vide = IPP/IPPS désactivé)
+	LPDAddr       string // PRINTPIT_LPD_ADDR (vide = LPD désactivé)
+	SNMPAddr      string // PRINTPIT_SNMP_ADDR (vide = SNMP désactivé)
+	MDNS          bool   // PRINTPIT_MDNS
+	MDNSIface     string // PRINTPIT_MDNS_IFACE (vide = toutes les interfaces multicast)
+	MDNSHost      string // PRINTPIT_MDNS_HOST : nom mDNS « <nom>.local » annoncé (défaut : printpit)
+	Hostname      string // PRINTPIT_HOSTNAME, sans domaine et en minuscules (défaut : os.Hostname())
+	TLSCert       string // PRINTPIT_TLS_CERT (vide = certificat auto-signé)
+	TLSKey        string // PRINTPIT_TLS_KEY
+	SNMPCommunity string // PRINTPIT_SNMP_COMMUNITY
 }
 
-// Load construit la configuration à partir de getenv ; une valeur vide
-// donne la valeur par défaut, une valeur invalide donne une erreur nommant la variable.
-func Load(getenv func(string) string) (Config, error) {
+var mdnsHostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// Load construit la configuration à partir de lookup (os.LookupEnv) ; une
+// valeur vide donne la valeur par défaut (sauf pour les adresses d'écoute :
+// définie et vide = service désactivé), une valeur invalide donne une erreur
+// nommant la variable.
+func Load(lookup func(string) (string, bool)) (Config, error) {
+	getenv := func(k string) string { v, _ := lookup(k); return v }
 	c := Config{
 		DataDir:    orDefault(getenv("PRINTPIT_DATA"), "/data"),
 		UIAddr:     orDefault(getenv("PRINTPIT_UI_ADDR"), ":8631"),
@@ -53,7 +71,53 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.MaxJobSize = int64(size)
+
+	c.IPPAddr = addr(lookup, "PRINTPIT_IPP_ADDR", ":631")
+	c.LPDAddr = addr(lookup, "PRINTPIT_LPD_ADDR", ":515")
+	c.SNMPAddr = addr(lookup, "PRINTPIT_SNMP_ADDR", ":161")
+	if c.MDNS, err = boolean(getenv, "PRINTPIT_MDNS", true); err != nil {
+		return Config{}, err
+	}
+	c.MDNSIface = getenv("PRINTPIT_MDNS_IFACE")
+	c.MDNSHost = strings.ToLower(strings.TrimSpace(orDefault(getenv("PRINTPIT_MDNS_HOST"), "printpit")))
+	if !mdnsHostRe.MatchString(c.MDNSHost) {
+		return Config{}, fmt.Errorf("PRINTPIT_MDNS_HOST invalide : %q (un seul label de 1 à 63 caractères [a-z0-9-], sans « - » en début ni en fin)", c.MDNSHost)
+	}
+	c.TLSCert = getenv("PRINTPIT_TLS_CERT")
+	c.TLSKey = getenv("PRINTPIT_TLS_KEY")
+	c.SNMPCommunity = orDefault(getenv("PRINTPIT_SNMP_COMMUNITY"), "public")
+
+	host := getenv("PRINTPIT_HOSTNAME")
+	if host == "" {
+		if host, err = os.Hostname(); err != nil {
+			return Config{}, fmt.Errorf("nom d'hôte indéterminé (définir PRINTPIT_HOSTNAME) : %w", err)
+		}
+	}
+	host, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(host)), ".")
+	c.Hostname = host
 	return c, nil
+}
+
+// addr lit une adresse d'écoute : variable non définie = défaut ; définie
+// (même vide) = valeur telle quelle, la chaîne vide désactivant le service.
+func addr(lookup func(string) (string, bool), key, def string) string {
+	if v, ok := lookup(key); ok {
+		return v
+	}
+	return def
+}
+
+// boolean lit un booléen (strconv.ParseBool).
+func boolean(getenv func(string) string, key string, def bool) (bool, error) {
+	v := getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s invalide : %q (booléen attendu : true ou false)", key, v)
+	}
+	return b, nil
 }
 
 func orDefault(v, def string) string {

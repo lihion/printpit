@@ -13,6 +13,8 @@ const (
 	PrinterCreated = "printer.created"
 	PrinterUpdated = "printer.updated"
 	PrinterDeleted = "printer.deleted"
+	// PrinterIdentified : Identify-Printer reçu (Data = slug).
+	PrinterIdentified = "printer.identified"
 )
 
 // Event est un message diffusé sur le bus.

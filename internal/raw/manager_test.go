@@ -120,6 +120,25 @@ func TestRawCapturesJob(t *testing.T) {
 	assert.Equal(t, "zebra", jobs[0].PrinterSlug)
 	assert.Equal(t, "127.0.0.1", jobs[0].ClientAddr)
 	assert.Equal(t, "^XA^FDok^FS^XZ", e.rawOf(t, jobs[0]))
+	assert.Equal(t, job.StatusCompleted, jobs[0].Status, "fermeture par le client : fin normale")
+}
+
+func TestRawResetMidJobIsRejected(t *testing.T) {
+	port := freePort(t)
+	e := newEnv(t, map[string]int{"zebra": port})
+	e.waitListening(t, "zebra")
+
+	c := dial(t, port)
+	_, err := c.Write([]byte("^XA^FDcoupé"))
+	require.NoError(t, err)
+	time.Sleep(50 * time.Millisecond) // octets lus par le serveur avant le RST
+	require.NoError(t, c.(*net.TCPConn).SetLinger(0))
+	require.NoError(t, c.Close())
+
+	jobs := e.waitJobs(t, 1)
+	assert.Equal(t, job.StatusRejected, jobs[0].Status)
+	assert.Contains(t, jobs[0].Reason, "Flux interrompu après 12 octets")
+	assert.Equal(t, "^XA^FDcoupé", e.rawOf(t, jobs[0]))
 }
 
 func TestRawIdleTimeoutEndsJob(t *testing.T) {
@@ -135,6 +154,7 @@ func TestRawIdleTimeoutEndsJob(t *testing.T) {
 	jobs := e.waitJobs(t, 1)
 	assert.Less(t, time.Since(start), time.Second)
 	assert.Equal(t, "^XA^FDidle^FS^XZ", e.rawOf(t, jobs[0]))
+	assert.Equal(t, job.StatusCompleted, jobs[0].Status, "délai d'inactivité : fin normale")
 
 	// Le serveur a fermé la connexion : la lecture se termine par EOF.
 	require.NoError(t, c.SetReadDeadline(time.Now().Add(time.Second)))

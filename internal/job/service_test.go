@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -317,6 +319,13 @@ func (f failingStore) UpdateJob(ctx context.Context, j job.Job) error {
 	return f.Store.UpdateJob(ctx, j)
 }
 
+func (f failingStore) UpdateJobIfStatus(ctx context.Context, j job.Job, from job.Status) (bool, error) {
+	if j.ID == f.failID {
+		return false, errors.New("échec simulé")
+	}
+	return f.Store.UpdateJobIfStatus(ctx, j, from)
+}
+
 func TestReleaseHeldContinuesOnError(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	require.NoError(t, err)
@@ -351,4 +360,209 @@ func TestReleaseHeldContinuesOnError(t *testing.T) {
 			assert.Equal(t, job.StatusCompleted, got.Status)
 		}
 	}
+}
+
+func ingestOne(t *testing.T, svc *job.Service, req job.IngestRequest) job.Job {
+	t.Helper()
+	req.PrinterSlug, req.Protocol, req.Body = "p", "raw", strings.NewReader("^XA^XZ")
+	j, err := svc.Ingest(context.Background(), req)
+	require.NoError(t, err)
+	return j
+}
+
+func TestIngestAssignsIncreasingNumbers(t *testing.T) {
+	svc, st, _, fp := newService(t, 1<<20)
+	require.NoError(t, svc.Init(context.Background()))
+	for want := int64(1); want <= 3; want++ {
+		assert.Equal(t, want, ingestOne(t, svc, job.IngestRequest{}).Number)
+	}
+	// Redémarrage du service sur le même store.
+	svc2 := job.NewService(st, fp, events.NewBus(), 1<<20, time.Now)
+	require.NoError(t, svc2.Init(context.Background()))
+	assert.EqualValues(t, 4, ingestOne(t, svc2, job.IngestRequest{}).Number)
+	got, err := st.GetJobByNumber(context.Background(), 4)
+	require.NoError(t, err)
+	assert.EqualValues(t, 4, got.Number)
+}
+
+func TestIngestUsesReservedNumber(t *testing.T) {
+	svc, _, _, _ := newService(t, 1<<20)
+	require.NoError(t, svc.Init(context.Background()))
+	n, err := svc.ReserveNumber(context.Background())
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, n)
+	assert.Equal(t, n, ingestOne(t, svc, job.IngestRequest{Number: n}).Number)
+	assert.EqualValues(t, 2, ingestOne(t, svc, job.IngestRequest{}).Number)
+}
+
+func TestIngestSeedsLazilyWithoutInit(t *testing.T) {
+	svc, st, _, fp := newService(t, 1<<20)
+	for i := 0; i < 3; i++ {
+		ingestOne(t, svc, job.IngestRequest{})
+	}
+	svc2 := job.NewService(st, fp, events.NewBus(), 1<<20, time.Now)
+	assert.EqualValues(t, 4, ingestOne(t, svc2, job.IngestRequest{}).Number)
+}
+
+func TestCancel(t *testing.T) {
+	svc, _, bus, fp := newService(t, 1<<20)
+	ctx := context.Background()
+	fp.setFault("p", &printer.Fault{Type: printer.FaultPaused})
+	held, err := svc.Ingest(ctx, job.IngestRequest{
+		PrinterSlug: "p",
+		Body:        strings.NewReader("a"),
+		Fault:       &printer.Fault{Type: printer.FaultPaused},
+	})
+	require.NoError(t, err)
+	done, err := svc.Ingest(ctx, job.IngestRequest{PrinterSlug: "q", Body: strings.NewReader("b")})
+	require.NoError(t, err)
+
+	ch, cancel := bus.Subscribe(8)
+	defer cancel()
+	require.NoError(t, svc.Cancel(ctx, held.ID))
+	got, err := svc.Get(ctx, held.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusCanceled, got.Status)
+	assert.NotNil(t, got.CompletedAt)
+	ev := <-ch
+	assert.Equal(t, events.JobUpdated, ev.Type)
+
+	assert.ErrorIs(t, svc.Cancel(ctx, held.ID), job.ErrNotCancelable)
+	assert.ErrorIs(t, svc.Cancel(ctx, done.ID), job.ErrNotCancelable)
+
+	byNum, err := svc.GetByNumber(ctx, done.Number)
+	require.NoError(t, err)
+	assert.Equal(t, done.ID, byNum.ID)
+}
+
+// brokenReader rend n octets puis échoue.
+type brokenReader struct {
+	data   []byte
+	err    error
+	onFail func()
+}
+
+func (b *brokenReader) Read(p []byte) (int, error) {
+	if len(b.data) == 0 {
+		if b.onFail != nil {
+			b.onFail()
+		}
+		return 0, b.err
+	}
+	n := copy(p, b.data)
+	b.data = b.data[n:]
+	return n, nil
+}
+
+func TestIngestIncompleteStream(t *testing.T) {
+	svc, _, bus, _ := newService(t, 1<<20)
+	ch, cancel := bus.Subscribe(8)
+	defer cancel()
+	ctx, stop := context.WithCancel(context.Background())
+	// Client parti : le contexte de la requête est annulé au moment de l'erreur.
+	body := &brokenReader{data: []byte("%PDF-1.7\nabc"), err: io.ErrUnexpectedEOF, onFail: stop}
+	j, err := svc.Ingest(ctx, job.IngestRequest{PrinterSlug: "p", Protocol: "ipp", Body: body})
+	require.ErrorIs(t, err, job.ErrIncomplete)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.NotEmpty(t, j.ID)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.Equal(t, int64(12), j.Size)
+	assert.Contains(t, j.Reason, "12 octets")
+	assert.Equal(t, printer.LangPDF, j.Language)
+	assert.NotNil(t, j.CompletedAt)
+	assert.Equal(t, events.JobCreated, (<-ch).Type)
+
+	got, err := svc.Get(context.Background(), j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusRejected, got.Status)
+	rc, err := svc.OpenRaw(j.ID)
+	require.NoError(t, err)
+	data, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	assert.Equal(t, "%PDF-1.7\nabc", string(data))
+}
+
+// insertFailStore échoue à l'insertion (erreur de base).
+type insertFailStore struct{ job.Store }
+
+func (insertFailStore) InsertJob(context.Context, job.Job) error {
+	return errors.New("base indisponible")
+}
+
+// writeFailStore simule une erreur de disque après écriture partielle.
+type writeFailStore struct{ job.Store }
+
+func (w writeFailStore) WriteRaw(id string, r io.Reader, max int64) (int64, bool, error) {
+	n, _, _ := w.Store.WriteRaw(id, io.LimitReader(r, 2), max)
+	return n, false, errors.New("disque plein")
+}
+
+func TestIngestStoreErrorRemovesBlob(t *testing.T) {
+	for name, wrap := range map[string]func(job.Store) job.Store{
+		"insert": func(s job.Store) job.Store { return insertFailStore{s} },
+		"write":  func(s job.Store) job.Store { return writeFailStore{s} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			st, err := store.Open(dir)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+			svc := job.NewService(wrap(st), &fakePrinters{}, events.NewBus(), 1<<20, time.Now)
+			_, err = svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Body: strings.NewReader("abcdef")})
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, job.ErrIncomplete)
+			entries, err := os.ReadDir(filepath.Join(dir, "jobs"))
+			if err == nil {
+				assert.Empty(t, entries, "blob orphelin")
+			}
+		})
+	}
+}
+
+func TestCancelReleaseRace(t *testing.T) {
+	svc, _, bus, fp := newService(t, 1<<20)
+	ctx := context.Background()
+	fp.setFault("p", &printer.Fault{Type: printer.FaultPaused})
+	ch, cancel := bus.Subscribe(1024)
+	defer cancel()
+	for range 30 {
+		held, err := svc.Ingest(ctx, job.IngestRequest{
+			PrinterSlug: "p",
+			Body:        strings.NewReader("a"),
+			Fault:       &printer.Fault{Type: printer.FaultPaused},
+		})
+		require.NoError(t, err)
+		require.Equal(t, job.StatusHeld, held.Status)
+		var wg sync.WaitGroup
+		var cancelErr error
+		wg.Add(2)
+		go func() { defer wg.Done(); cancelErr = svc.Cancel(ctx, held.ID) }()
+		go func() { defer wg.Done(); assert.NoError(t, svc.ReleaseHeld(ctx, "p")) }()
+		wg.Wait()
+
+		got, err := svc.Get(ctx, held.ID)
+		require.NoError(t, err)
+		if cancelErr == nil {
+			assert.Equal(t, job.StatusCanceled, got.Status)
+		} else {
+			require.ErrorIs(t, cancelErr, job.ErrNotCancelable)
+			assert.Equal(t, job.StatusCompleted, got.Status)
+		}
+		updates := 0
+		for len(ch) > 0 {
+			if ev := <-ch; ev.Type == events.JobUpdated && ev.Data.(job.Job).ID == held.ID {
+				updates++
+			}
+		}
+		assert.Equal(t, 1, updates)
+	}
+}
+
+func TestIngestAbortedJobReason(t *testing.T) {
+	svc, _, _, _ := newService(t, 1<<20)
+	body := &brokenReader{data: []byte("abc"), err: &job.AbortError{Reason: "Travail abandonné : dernier document jamais reçu"}}
+	j, err := svc.Ingest(context.Background(), job.IngestRequest{PrinterSlug: "p", Protocol: "ipp", Body: body})
+	require.ErrorIs(t, err, job.ErrIncomplete)
+	assert.Equal(t, job.StatusRejected, j.Status)
+	assert.Equal(t, "Travail abandonné : dernier document jamais reçu après 3 octets", j.Reason)
 }

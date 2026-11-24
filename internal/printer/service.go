@@ -287,6 +287,16 @@ func (s *Service) ConsumeFault(slug string) *Fault {
 	return &f
 }
 
+// Identify publie printer.identified (opération IPP Identify-Printer) ;
+// renvoie false si l'imprimante est inconnue.
+func (s *Service) Identify(slug string) bool {
+	if _, ok := s.Get(slug); !ok {
+		return false
+	}
+	s.publish(events.PrinterIdentified, slug)
+	return true
+}
+
 // OnFaultCleared abonne un callback appelé après chaque ClearFault.
 func (s *Service) OnFaultCleared(fn func(slug string)) {
 	s.cbMu.Lock()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -59,12 +60,25 @@ func parseInt(name, v string, def int) (int, error) {
 	return n, nil
 }
 
+// validProtocols liste les valeurs exactes acceptées par le filtre protocol.
+var validProtocols = []string{"ipp", "ipps", "lpd", "raw"}
+
 func (s *server) listJobs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := job.Filter{
 		Printer:  q.Get("printer"),
 		Language: q.Get("language"),
 		Status:   job.Status(q.Get("status")),
+		Protocol: q.Get("protocol"),
+	}
+	if f.Protocol != "" && !slices.Contains(validProtocols, f.Protocol) {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"bad_request",
+			fmt.Sprintf("paramètre protocol invalide %q : ipp, ipps, lpd ou raw attendu", f.Protocol),
+		)
+		return
 	}
 	var err error
 	if f.Since, err = parseTime("since", q.Get("since")); err == nil {

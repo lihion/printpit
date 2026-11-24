@@ -144,6 +144,8 @@
     <div class="row">
       <label class="inline"><input type="checkbox" bind:checked={f.color} /> Couleur</label>
       <label class="inline"><input type="checkbox" bind:checked={f.duplex} /> Recto-verso</label>
+      <label class="inline"><input type="checkbox" bind:checked={f.ipp} /> IPP / IPPS</label>
+      <label class="inline"><input type="checkbox" bind:checked={f.lpd} /> LPD</label>
       <label class="inline"><input type="checkbox" bind:checked={f.mdns} /> Annonce mDNS</label>
     </div>
 

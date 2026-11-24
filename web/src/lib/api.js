@@ -29,6 +29,7 @@ async function request(method, path, body) {
 const enc = encodeURIComponent;
 
 export const api = {
+  services: () => request('GET', '/services'),
   presets: () => request('GET', '/presets'),
   printers: () => request('GET', '/printers'),
   createPrinter: (p) => request('POST', '/printers', p),
@@ -118,5 +119,6 @@ export function formatSize(n) {
   return `${(n / 1024 / 1024).toFixed(1)} Mio`;
 }
 
-export const STATUS_LABELS = { completed: 'terminé', held: 'retenu', rejected: 'refusé' };
+export const STATUS_LABELS = { completed: 'terminé', held: 'retenu', rejected: 'refusé', canceled: 'annulé' };
+export const PROTOCOLS = ['raw', 'ipp', 'ipps', 'lpd'];
 export const LANGUAGES = ['pdf', 'postscript', 'pcl', 'pwg-raster', 'urf', 'zpl', 'epl', 'escpos', 'text', 'binary'];

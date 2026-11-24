@@ -18,7 +18,9 @@ import (
 	"github.com/printpit/printpit/internal/events"
 	"github.com/printpit/printpit/internal/job"
 	"github.com/printpit/printpit/internal/printer"
+	"github.com/printpit/printpit/internal/services"
 	"github.com/printpit/printpit/internal/store"
+	"github.com/printpit/printpit/internal/webui"
 )
 
 type env struct {
@@ -208,6 +210,78 @@ func TestJobsListAndRaw(t *testing.T) {
 	assert.JSONEq(t, `{"total":0,"jobs":[]}`, string(b))
 }
 
+func TestPrinterProtocolTogglesRoundTrip(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.createZebra(t, "z1", 9150)
+	_, b := e.do(t, "GET", "/api/v1/printers/z1", "")
+	var p map[string]any
+	require.NoError(t, json.Unmarshal(b, &p))
+	p["ipp"] = map[string]any{"enabled": true}
+	p["lpd"] = map[string]any{"enabled": true}
+	p["mdns"] = false
+	body, _ := json.Marshal(p)
+	resp, b := e.do(t, "PUT", "/api/v1/printers/z1", string(body))
+	require.Equal(t, 200, resp.StatusCode, string(b))
+
+	_, b = e.do(t, "GET", "/api/v1/printers/z1", "")
+	var got struct {
+		IPP  struct{ Enabled bool } `json:"ipp"`
+		LPD  struct{ Enabled bool } `json:"lpd"`
+		MDNS bool                   `json:"mdns"`
+	}
+	require.NoError(t, json.Unmarshal(b, &got))
+	assert.True(t, got.IPP.Enabled)
+	assert.True(t, got.LPD.Enabled)
+	assert.False(t, got.MDNS)
+}
+
+func TestJobsFilterProtocol(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	e.createZebra(t, "z1", 9150)
+	e.ingest(t, "z1", "^XA^XZ")
+	j, err := e.deps.Jobs.Ingest(context.Background(), job.IngestRequest{
+		PrinterSlug: "z1", Protocol: "lpd", ClientAddr: "127.0.0.1:2", Body: strings.NewReader("^XA^XZ"),
+	})
+	require.NoError(t, err)
+
+	list := func(query string) (int, []job.Job) {
+		resp, b := e.do(t, "GET", "/api/v1/jobs"+query, "")
+		require.Equal(t, 200, resp.StatusCode, string(b))
+		var out struct {
+			Total int       `json:"total"`
+			Jobs  []job.Job `json:"jobs"`
+		}
+		require.NoError(t, json.Unmarshal(b, &out))
+		return out.Total, out.Jobs
+	}
+	total, jobs := list("?protocol=lpd")
+	assert.Equal(t, 1, total)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, j.ID, jobs[0].ID)
+	total, _ = list("?protocol=raw")
+	assert.Equal(t, 1, total)
+	total, _ = list("?protocol=ipp")
+	assert.Equal(t, 0, total)
+	total, _ = list("?protocol=ipps")
+	assert.Equal(t, 0, total)
+	total, _ = list("?protocol=")
+	assert.Equal(t, 2, total)
+	total, _ = list("")
+	assert.Equal(t, 2, total)
+}
+
+func TestJobsFilterProtocolInvalid(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	for _, v := range []string{"IPP", "Raw", "http", "ipp%20", "lpr"} {
+		resp, b := e.do(t, "GET", "/api/v1/jobs?protocol="+v, "")
+		assert.Equal(t, 400, resp.StatusCode, v)
+		var body map[string]string
+		require.NoError(t, json.Unmarshal(b, &body), v)
+		assert.Equal(t, "bad_request", body["error"])
+		assert.Contains(t, body["message"], "protocol")
+	}
+}
+
 func TestRenderUnavailable(t *testing.T) {
 	e := newEnv(t, "", "", nil)
 	resp, b := e.do(t, "GET", "/api/v1/jobs/x/render/1", "")
@@ -345,4 +419,38 @@ func TestPutPrinterIgnoresListenerField(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	resp, b = e.do(t, "PUT", "/api/v1/printers/z1", string(b))
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(b))
+}
+
+func TestServicesEndpoint(t *testing.T) {
+	e := newEnv(t, "", "", nil)
+	resp, body := e.do(t, http.MethodGet, "/api/v1/services", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var got map[string]map[string]any
+	require.NoError(t, json.Unmarshal(body, &got))
+	for _, n := range []string{"ipp", "lpd", "snmp", "mdns"} {
+		require.Contains(t, got, n)
+		assert.Equal(t, false, got[n]["enabled"])
+	}
+
+	reg := services.NewRegistry()
+	reg.Set("ipp", services.Status{Enabled: true, Error: "port pris"})
+	e.deps.Services = reg
+	srv := httptest.NewServer(NewServer(e.deps, nil))
+	defer srv.Close()
+	r, err := http.Get(srv.URL + "/api/v1/services")
+	require.NoError(t, err)
+	defer r.Body.Close()
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+	assert.Equal(t, "port pris", got["ipp"]["error"])
+	assert.Equal(t, true, got["ipp"]["enabled"])
+}
+
+// L'icône d'imprimante (printer-icons) est lue par les clients IPP sans identifiants.
+func TestPrinterIconNoAuth(t *testing.T) {
+	ui := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	e := newEnv(t, "u", "p", ui)
+	resp, _ := e.do(t, "GET", webui.IconPath, "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = e.do(t, "GET", "/", "")
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 }

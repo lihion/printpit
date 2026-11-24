@@ -13,24 +13,42 @@ import (
 var distFS embed.FS
 
 // Handler sert l'IHM embarquée : tout chemin qui n'est pas un fichier retombe sur
-// index.html (routage côté client). Les répertoires ne sont jamais listés.
+// la page d'entrée (routage côté client). Les répertoires ne sont jamais listés.
 func Handler() http.Handler {
 	sub, err := fs.Sub(distFS, "dist")
 	if err != nil {
 		panic(err) // dist est garanti par go:embed
 	}
+	return handler(sub)
+}
+
+// Pages d'entrée : app.html est l'IHM copiée par scripts/build-web (non
+// versionnée) ; index.html est la page de secours versionnée, ou l'IHM
+// construite dans l'image Docker.
+const (
+	builtPage    = "app.html"
+	fallbackPage = "index.html"
+)
+
+func handler(sub fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Icône générée annoncée en IPP (printer-icons).
+		if r.URL.Path == IconPath {
+			serveIcon(w, r)
+			return
+		}
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		if name != "" {
+		if name != "" && name != builtPage && name != fallbackPage {
 			if info, err := fs.Stat(sub, name); err == nil && !info.IsDir() {
-				if name != "index.html" {
-					http.ServeFileFS(w, r, sub, name)
-					return
-				}
+				http.ServeFileFS(w, r, sub, name)
+				return
 			}
 		}
-		// index.html est servi directement (ServeFile redirigerait /index.html vers ./).
-		data, err := fs.ReadFile(sub, "index.html")
+		// La page d'entrée est servie directement (ServeFile redirigerait /index.html vers ./).
+		data, err := fs.ReadFile(sub, builtPage)
+		if err != nil {
+			data, err = fs.ReadFile(sub, fallbackPage)
+		}
 		if err != nil {
 			http.Error(w, "index.html absent", http.StatusInternalServerError)
 			return

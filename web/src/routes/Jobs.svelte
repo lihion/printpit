@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { api, onEvent, formatSize, STATUS_LABELS, LANGUAGES } from '../lib/api.js';
+  import { api, onEvent, formatSize, STATUS_LABELS, LANGUAGES, PROTOCOLS } from '../lib/api.js';
 
   let jobs = $state([]);
   let total = $state(0);
@@ -8,11 +8,12 @@
   let error = $state('');
   let fPrinter = $state('');
   let fLanguage = $state('');
+  let fProtocol = $state('');
   let fStatus = $state('');
 
   async function load() {
     try {
-      const r = await api.jobs({ printer: fPrinter, language: fLanguage, status: fStatus });
+      const r = await api.jobs({ printer: fPrinter, language: fLanguage, protocol: fProtocol, status: fStatus });
       jobs = r.jobs;
       total = r.total;
       error = '';
@@ -72,6 +73,12 @@
       {#each printers as p}<option value={p.slug}>{p.name}</option>{/each}
     </select>
   </label>
+  <label>Protocole
+    <select bind:value={fProtocol} onchange={load}>
+      <option value="">Tous</option>
+      {#each PROTOCOLS as p}<option value={p}>{p}</option>{/each}
+    </select>
+  </label>
   <label>Langage
     <select bind:value={fLanguage} onchange={load}>
       <option value="">Tous</option>
@@ -94,13 +101,14 @@
     <table>
       <thead>
         <tr>
-          <th>Heure</th><th>Imprimante</th><th>Client</th><th>Protocole</th><th>Langage</th>
+          <th>N°</th><th>Heure</th><th>Imprimante</th><th>Client</th><th>Protocole</th><th>Langage</th>
           <th>Pages/étiquettes</th><th>Statut</th><th>Taille</th>
         </tr>
       </thead>
       <tbody>
         {#each jobs as j (j.id)}
           <tr>
+            <td>{j.number > 0 ? j.number : '—'}</td>
             <td><a href={'#/jobs/' + j.id}>{time(j.receivedAt)}</a></td>
             <td>{j.printer}</td>
             <td>{j.client}</td>

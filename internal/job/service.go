@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -27,6 +28,41 @@ type Store interface {
 	ListJobs(ctx context.Context, f Filter) ([]Job, int, error)
 	DeleteJob(ctx context.Context, id string) error
 	DeleteAllJobs(ctx context.Context) error
+	MaxNumber(ctx context.Context) (int64, error)
+	GetJobByNumber(ctx context.Context, n int64) (Job, error)
+	UpdateJobIfStatus(ctx context.Context, j Job, from Status) (bool, error)
+	RemoveRaw(id string) error
+}
+
+// ErrNotCancelable signale l'annulation d'un travail qui n'est pas retenu.
+var ErrNotCancelable = errors.New("seul un travail retenu peut être annulé")
+
+// ErrIncomplete signale un flux de document interrompu en lecture (client
+// déconnecté, corps tronqué, compression invalide). Ingest enregistre alors
+// tout de même le travail, rejeté, avec les octets reçus ; l'erreur enveloppe
+// la cause.
+var ErrIncomplete = errors.New("flux du document interrompu")
+
+// AbortError est l'erreur de lecture qu'un protocole place en fin de corps pour
+// signaler un travail abandonné (et non une coupure du flux) : Ingest suit le
+// chemin ErrIncomplete, avec le motif « <Reason> après N octets ».
+type AbortError struct{ Reason string }
+
+func (e *AbortError) Error() string { return e.Reason }
+
+// readRecorder mémorise la première erreur de lecture du corps (hors io.EOF),
+// pour distinguer une coupure du flux d'une erreur de disque.
+type readRecorder struct {
+	r   io.Reader
+	err error
+}
+
+func (rr *readRecorder) Read(p []byte) (int, error) {
+	n, err := rr.r.Read(p)
+	if err != nil && err != io.EOF && rr.err == nil {
+		rr.err = err
+	}
+	return n, err
 }
 
 // PrinterLookup donne accès aux imprimantes et à la levée de leurs pannes.
@@ -41,6 +77,7 @@ type IngestRequest struct {
 	Attributes                                        map[string]string
 	Body                                              io.Reader
 	Fault                                             *printer.Fault // panne déjà consommée par le protocole (nil = aucune)
+	Number                                            int64          // numéro déjà réservé par le protocole (0 = attribuer automatiquement)
 }
 
 // Service gère le cycle de vie des travaux capturés.
@@ -50,6 +87,10 @@ type Service struct {
 	bus      *events.Bus
 	maxSize  int64
 	now      func() time.Time
+
+	lastNumber atomic.Int64 // dernier numéro attribué
+	seedMu     sync.Mutex
+	seeded     bool
 
 	entropyMu sync.Mutex
 	entropy   *ulid.MonotonicEntropy
@@ -73,6 +114,34 @@ func NewService(st Store, printers PrinterLookup, bus *events.Bus, maxSize int64
 		}
 	})
 	return s
+}
+
+// Init amorce le compteur de numéros à partir du plus grand numéro en base.
+// Facultatif : ReserveNumber et Ingest l'appellent paresseusement au premier
+// usage ; l'appeler au démarrage permet seulement de détecter l'erreur tôt.
+func (s *Service) Init(ctx context.Context) error {
+	s.seedMu.Lock()
+	defer s.seedMu.Unlock()
+	if s.seeded {
+		return nil
+	}
+	n, err := s.store.MaxNumber(ctx)
+	if err != nil {
+		return fmt.Errorf("lecture du dernier numéro de travail : %w", err)
+	}
+	s.lastNumber.Store(n)
+	s.seeded = true
+	return nil
+}
+
+// ReserveNumber réserve atomiquement le prochain numéro de travail (à passer
+// ensuite dans IngestRequest.Number). Un numéro réservé puis non utilisé laisse
+// un trou. Renvoie une erreur si l'amorçage depuis la base échoue.
+func (s *Service) ReserveNumber(ctx context.Context) (int64, error) {
+	if err := s.Init(ctx); err != nil {
+		return 0, err
+	}
+	return s.lastNumber.Add(1), nil
 }
 
 // newID produit un ULID monotone (sûr en concurrence).
@@ -112,44 +181,67 @@ func faultOutcome(f *printer.Fault) (Status, string) {
 // éventuelle, enregistre le travail et publie job.created.
 func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 	received := s.now()
+	number := req.Number
+	if number <= 0 {
+		var err error
+		if number, err = s.ReserveNumber(ctx); err != nil {
+			return Job{}, err
+		}
+	}
 	id, err := s.newID(received)
 	if err != nil {
 		return Job{}, fmt.Errorf("génération de l'identifiant : %w", err)
 	}
 
-	size, truncated, err := s.store.WriteRaw(id, req.Body, s.maxSize)
+	body := &readRecorder{r: req.Body}
+	size, truncated, err := s.store.WriteRaw(id, body, s.maxSize)
+	var readErr error
 	if err != nil {
-		return Job{}, err
+		if body.err == nil || !errors.Is(err, body.err) {
+			// Erreur de disque : rien n'est enregistré, le blob partiel est supprimé.
+			return Job{}, s.discardRaw(id, err)
+		}
+		readErr = body.err
 	}
 
 	// Relecture du blob conservé pour la détection.
 	rc, err := s.store.OpenRaw(id)
 	if err != nil {
-		return Job{}, err
+		return Job{}, s.discardRaw(id, err)
 	}
 	defer rc.Close()
 	head, err := io.ReadAll(io.LimitReader(rc, 4096))
 	if err != nil {
-		return Job{}, err
+		return Job{}, s.discardRaw(id, err)
 	}
 	lang := detect.Language(head, req.DeclaredFormat)
 	pages := 0
 	if lang == printer.LangZPL {
 		rest, err := io.ReadAll(rc)
 		if err != nil {
-			return Job{}, err
+			return Job{}, s.discardRaw(id, err)
 		}
 		pages = detect.ZPLLabels(append(head, rest...))
 	}
 
 	status, reason := faultOutcome(req.Fault)
-	if truncated {
+	switch {
+	case readErr != nil:
+		status = StatusRejected
+		reason = fmt.Sprintf("Flux interrompu après %d octets : %v", size, readErr)
+		if ab := (*AbortError)(nil); errors.As(readErr, &ab) {
+			reason = fmt.Sprintf("%s après %d octets", ab.Reason, size)
+		}
+		// Le client parti a pu annuler le contexte : l'enregistrement doit aboutir.
+		ctx = context.WithoutCancel(ctx)
+	case truncated:
 		status = StatusRejected
 		reason = fmt.Sprintf("Travail trop volumineux (> %d octets), contenu tronqué", s.maxSize)
 	}
 
 	j := Job{
 		ID:             id,
+		Number:         number,
 		PrinterSlug:    req.PrinterSlug,
 		Protocol:       req.Protocol,
 		ClientAddr:     req.ClientAddr,
@@ -170,9 +262,12 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 	}
 
 	if err := s.store.InsertJob(ctx, j); err != nil {
-		return Job{}, err
+		return Job{}, s.discardRaw(id, err)
 	}
 	s.bus.Publish(events.Event{Type: events.JobCreated, Data: j})
+	if readErr != nil {
+		return j, fmt.Errorf("%w : %w", ErrIncomplete, readErr)
+	}
 
 	// La panne a pu être levée pendant la lecture du corps, avant l'insertion :
 	// ReleaseHeld n'aurait alors rien trouvé. On revérifie et on libère (idempotent).
@@ -185,6 +280,14 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (Job, error) {
 		}
 	}
 	return j, nil
+}
+
+// discardRaw supprime le blob d'un travail non enregistré et renvoie cause.
+func (s *Service) discardRaw(id string, cause error) error {
+	if err := s.store.RemoveRaw(id); err != nil {
+		slog.Default().Error("suppression du blob orphelin impossible", "job", id, "err", err)
+	}
+	return cause
 }
 
 // stillHolding indique si l'imprimante a encore une panne qui retient les travaux.
@@ -212,9 +315,14 @@ func (s *Service) ReleaseHeld(ctx context.Context, printerSlug string) error {
 		j.Status = StatusCompleted
 		j.Reason = ""
 		j.CompletedAt = &done
-		if err := s.store.UpdateJob(ctx, j); err != nil {
+		// Transition conditionnelle : un Cancel concurrent a pu passer avant.
+		applied, err := s.store.UpdateJobIfStatus(ctx, j, StatusHeld)
+		if err != nil {
 			// On continue : un travail en échec ne doit pas bloquer les autres.
 			errs = append(errs, fmt.Errorf("travail %s : %w", j.ID, err))
+			continue
+		}
+		if !applied {
 			continue
 		}
 		s.bus.Publish(events.Event{Type: events.JobUpdated, Data: j})
@@ -278,6 +386,37 @@ func (s *Service) Wait(ctx context.Context, f Filter, since time.Time) (Job, err
 // Get rend un travail par identifiant.
 func (s *Service) Get(ctx context.Context, id string) (Job, error) {
 	return s.store.GetJob(ctx, id)
+}
+
+// GetByNumber rend un travail par numéro (job-id IPP, numéro LPD).
+func (s *Service) GetByNumber(ctx context.Context, n int64) (Job, error) {
+	return s.store.GetJobByNumber(ctx, n)
+}
+
+// Cancel annule un travail retenu (statut canceled) et publie job.updated.
+// Un travail dans un autre état renvoie ErrNotCancelable.
+func (s *Service) Cancel(ctx context.Context, id string) error {
+	j, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return err
+	}
+	if j.Status != StatusHeld {
+		return fmt.Errorf("travail %s (%s) : %w", id, j.Status, ErrNotCancelable)
+	}
+	done := s.now()
+	j.Status = StatusCanceled
+	j.Reason = "Annulé par l'utilisateur"
+	j.CompletedAt = &done
+	// Transition conditionnelle : si ReleaseHeld l'a libéré entre-temps, échec.
+	applied, err := s.store.UpdateJobIfStatus(ctx, j, StatusHeld)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return fmt.Errorf("travail %s : %w", id, ErrNotCancelable)
+	}
+	s.bus.Publish(events.Event{Type: events.JobUpdated, Data: j})
+	return nil
 }
 
 // List rend les travaux filtrés et le total.

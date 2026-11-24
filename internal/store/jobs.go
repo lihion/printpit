@@ -25,6 +25,8 @@ func (s *Store) jobDir(id string) (string, error) {
 
 // WriteRaw écrit le flux dans jobs/<id>/raw, au plus max octets (max <= 0 : sans limite).
 // Au-delà, le reste du flux est consommé et jeté, et truncated vaut true.
+// Sur une erreur (lecture ou écriture), size compte les octets déjà écrits et
+// le fichier partiel est conservé ; à l'appelant de le garder ou de le supprimer.
 func (s *Store) WriteRaw(id string, r io.Reader, max int64) (size int64, truncated bool, err error) {
 	dir, err := s.jobDir(id)
 	if err != nil {
@@ -48,11 +50,11 @@ func (s *Store) WriteRaw(id string, r io.Reader, max int64) (size int64, truncat
 	}
 	if max > 0 {
 		extra, err := io.Copy(io.Discard, r)
+		truncated = extra > 0
 		if err != nil {
 			_ = f.Close()
-			return size, false, err
+			return size, truncated, err
 		}
-		truncated = extra > 0
 	}
 	if err := f.Close(); err != nil {
 		return size, truncated, err
@@ -76,6 +78,49 @@ func (s *Store) OpenRaw(id string) (io.ReadCloser, error) {
 	return f, nil
 }
 
+// numberArg stocke NULL pour un numéro non attribué (0) : l'index unique tolère plusieurs NULL.
+func numberArg(n int64) any {
+	if n == 0 {
+		return nil
+	}
+	return n
+}
+
+// scanJob décode un travail depuis (data, number) ; la colonne fait foi pour le numéro.
+func scanJob(data string, number sql.NullInt64) (job.Job, error) {
+	var j job.Job
+	if err := json.Unmarshal([]byte(data), &j); err != nil {
+		return job.Job{}, err
+	}
+	j.Number = number.Int64
+	return j, nil
+}
+
+// GetJobByNumber renvoie le travail portant ce numéro, ou ErrNotFound.
+func (s *Store) GetJobByNumber(ctx context.Context, n int64) (job.Job, error) {
+	var (
+		data string
+		num  sql.NullInt64
+	)
+	err := s.db.QueryRowContext(ctx, `SELECT data, number FROM jobs WHERE number = ?`, n).Scan(&data, &num)
+	if errors.Is(err, sql.ErrNoRows) {
+		return job.Job{}, fmt.Errorf("travail n°%d : %w", n, ErrNotFound)
+	}
+	if err != nil {
+		return job.Job{}, err
+	}
+	return scanJob(data, num)
+}
+
+// MaxNumber renvoie le plus grand numéro attribué (0 si aucun travail).
+func (s *Store) MaxNumber(ctx context.Context) (int64, error) {
+	var n sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(number) FROM jobs`).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n.Int64, nil
+}
+
 // InsertJob enregistre un nouveau travail ; l'identifiant est fourni par l'appelant.
 func (s *Store) InsertJob(ctx context.Context, j job.Job) error {
 	if !idRe.MatchString(j.ID) {
@@ -86,12 +131,14 @@ func (s *Store) InsertJob(ctx context.Context, j job.Job) error {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO jobs (id, printer, status, language, received_at, data) VALUES (?, ?, ?, ?, ?, ?)`,
-		j.ID, j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data))
+		`INSERT INTO jobs (id, number, printer, status, language, received_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		j.ID, numberArg(j.Number), j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data))
 	return err
 }
 
-// UpdateJob remplace un travail existant, ou renvoie ErrNotFound.
+// UpdateJob remplace un travail existant, ou renvoie ErrNotFound. Le numéro
+// n'est jamais modifié : NULL n'existe que pour les données de test, et un
+// Number à 0 ne doit pas effacer un numéro attribué.
 func (s *Store) UpdateJob(ctx context.Context, j job.Job) error {
 	data, err := json.Marshal(j)
 	if err != nil {
@@ -109,21 +156,50 @@ func (s *Store) UpdateJob(ctx context.Context, j job.Job) error {
 	return nil
 }
 
+// UpdateJobIfStatus remplace un travail seulement s'il est encore au statut
+// from (transition atomique) ; applied indique si la ligne a été modifiée.
+func (s *Store) UpdateJobIfStatus(ctx context.Context, j job.Job, from job.Status) (applied bool, err error) {
+	data, err := json.Marshal(j)
+	if err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE jobs SET printer = ?, status = ?, language = ?, received_at = ?, data = ? WHERE id = ? AND status = ?`,
+		j.PrinterSlug, string(j.Status), string(j.Language), j.ReceivedAt.UnixNano(), string(data), j.ID, string(from))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// RemoveRaw supprime le blob d'un travail (jobs/<id>) sans toucher à la base :
+// nettoyage d'une réception dont l'enregistrement a échoué.
+func (s *Store) RemoveRaw(id string) error {
+	dir, err := s.jobDir(id)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
 // GetJob renvoie le travail ou ErrNotFound.
 func (s *Store) GetJob(ctx context.Context, id string) (job.Job, error) {
-	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM jobs WHERE id = ?`, id).Scan(&data)
+	var (
+		data string
+		num  sql.NullInt64
+	)
+	err := s.db.QueryRowContext(ctx, `SELECT data, number FROM jobs WHERE id = ?`, id).Scan(&data, &num)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job.Job{}, fmt.Errorf("travail %q : %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return job.Job{}, err
 	}
-	var j job.Job
-	if err := json.Unmarshal([]byte(data), &j); err != nil {
-		return job.Job{}, err
-	}
-	return j, nil
+	return scanJob(data, num)
 }
 
 // ListJobs renvoie les travaux filtrés (plus récents d'abord) et le total sans Limit/Offset.
@@ -139,6 +215,11 @@ func (s *Store) ListJobs(ctx context.Context, f job.Filter) ([]job.Job, int, err
 	if f.Language != "" {
 		conds = append(conds, "language = ?")
 		args = append(args, f.Language)
+	}
+	if f.Protocol != "" {
+		// Le protocole n'a pas de colonne dédiée : il vit dans le JSON du travail.
+		conds = append(conds, "json_extract(data, '$.protocol') = ?")
+		args = append(args, f.Protocol)
 	}
 	if f.Status != "" {
 		conds = append(conds, "status = ?")
@@ -162,7 +243,7 @@ func (s *Store) ListJobs(ctx context.Context, f job.Filter) ([]job.Job, int, err
 		return nil, 0, err
 	}
 
-	query := `SELECT data FROM jobs` + where + ` ORDER BY received_at DESC, id DESC`
+	query := `SELECT data, number FROM jobs` + where + ` ORDER BY received_at DESC, id DESC`
 	qargs := append([]any{}, args...)
 	if f.Limit > 0 {
 		query += ` LIMIT ? OFFSET ?`
@@ -178,12 +259,15 @@ func (s *Store) ListJobs(ctx context.Context, f job.Filter) ([]job.Job, int, err
 	defer rows.Close()
 	out := []job.Job{}
 	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
+		var (
+			data string
+			num  sql.NullInt64
+		)
+		if err := rows.Scan(&data, &num); err != nil {
 			return nil, 0, err
 		}
-		var j job.Job
-		if err := json.Unmarshal([]byte(data), &j); err != nil {
+		j, err := scanJob(data, num)
+		if err != nil {
 			return nil, 0, err
 		}
 		out = append(out, j)
