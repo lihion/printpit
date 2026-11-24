@@ -3,7 +3,10 @@
 Printpit est distribué sous licence [MIT](LICENSE). Ce fichier recense les composants tiers
 qui accompagnent les images Docker. Le tableau des modules Go est généré par
 `scripts/check-licenses --write` (la CI échoue s'il est périmé ou si une licence sort de la
-liste autorisée : MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, MPL-2.0).
+liste autorisée : MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, MPL-2.0). Les textes de
+licence complets des modules Go liés (et de la bibliothèque standard Go) et des paquets npm
+embarqués sont dans le dossier [`licenses/`](licenses), généré par le même script (qui échoue s'il
+manque un texte) et copié sous `/licenses/` dans les deux images.
 
 ## 1. Image `latest` et `full` : modules Go liés au binaire
 

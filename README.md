@@ -168,6 +168,62 @@ curl -s "http://localhost:8631/api/v1/jobs/wait?printer=zebra-4x6&language=zpl&t
 
 Le flux temps réel (SSE) est sur `/api/v1/events`, l'état de santé sur `/api/v1/health`.
 
+## Aperçus (rendu côté serveur)
+
+Après la capture, Printpit rend en arrière-plan un aperçu PNG par page (ou par étiquette) des
+langages qu'il sait dessiner dans la variante de l'image (voir [Images](#images)). Le rendu ne
+touche jamais au brut : un échec de rendu n'empêche ni de consulter ni de télécharger le travail.
+
+`GET /api/v1/jobs/{id}` expose trois champs :
+
+| Champ | Valeurs | Sens |
+| --- | --- | --- |
+| `renderable` | `true` / `false` | un rendu serveur existe pour ce langage dans cette variante |
+| `renderStatus` | `none`, `pending`, `done`, `failed` | état du rendu (`none` : aucun rendu prévu) |
+| `renderError` | texte | cause de l'échec (`failed`) ou avertissement d'un rendu réussi (`done`) |
+
+`GET /api/v1/jobs/{id}/render/{page}` (page ≥ 1) renvoie l'aperçu :
+
+| Réponse | Cas |
+| --- | --- |
+| `200 image/png` | page rendue |
+| `404` | travail inconnu ou page hors plage |
+| `409 {"error":"render_pending"}` | rendu en file ou en cours : réessayer plus tard |
+| `409 {"error":"render_unavailable","variant":"latest"}` | aucun rendu serveur pour ce langage dans cette variante |
+| `422 {"error":"render_failed","message":"…"}` | rendu échoué (le brut reste disponible) |
+
+Dans un test automatisé, attendre `renderStatus` différent de `pending` avant de lire les pages
+(`done` : pages disponibles ; `failed` : lire `renderError`) :
+
+```sh
+until [ "$(curl -s http://localhost:8631/api/v1/jobs/$id | jq -r .renderStatus)" != pending ]; do sleep 0.2; done
+curl -s http://localhost:8631/api/v1/jobs/$id/render/1 -o page-1.png
+```
+
+Le brut (`/raw`) et les aperçus (`/render`) sont servis avec `X-Content-Type-Options: nosniff` et
+`Content-Security-Policy: sandbox` : ouverts directement dans le navigateur, ils sont isolés de
+l'interface.
+
+Limites connues :
+
+- `PRINTPIT_RENDER_DPI` ne s'applique qu'aux rasters PWG/URF (un raster plus fin est réduit) et aux
+  rendus Ghostscript/GhostPCL ; les étiquettes (ZPL, EPL) et les tickets (ESC/POS) sont dessinés à
+  la résolution du profil de l'imprimante.
+- Un rendu limité par `PRINTPIT_RENDER_MAX_PAGES` garde les N premières pages, reste `done` et
+  l'indique dans `renderError` (« Rendu limité aux N premières pages », suivi le cas échéant de
+  l'avertissement du moteur). Pour PDF et ZPL, `pages` reste le compte du document ; pour les
+  rasters PWG/URF, ESC/POS, PostScript et PCL, dont le nombre de pages n'est connu qu'au rendu,
+  `pages` vaut alors N et sous-estime le document.
+- Les travaux capturés avant l'arrivée des aperçus ont `renderStatus` `none` : leur rendu répond
+  `409 render_unavailable`.
+- Un document ZPL de plus de 1 Mio est analysé par blocs d'environ 1 Mio coupés après un `^XZ`
+  littéral : un changement de caractère de commande (`^CC`, `^CT`) est perdu au-delà du premier
+  bloc, et les étiquettes suivantes peuvent être mal rendues.
+- Le texte EPL et ESC/POS est dessiné avec la police Go Mono : une approximation des polices
+  résidentes des imprimantes, pas une reproduction exacte.
+- Dans l'image `full`, un PDF dont le rendu Ghostscript échoue peut encore être affiché par pdf.js
+  dans l'interface (bouton « Afficher avec le navigateur »).
+
 ## Configuration
 
 Tout se règle par variables d'environnement.
@@ -191,6 +247,10 @@ Tout se règle par variables d'environnement.
 | `PRINTPIT_MDNS_HOST` | `printpit` | Nom d'hôte mDNS dédié, annoncé en `<nom>.local` |
 | `PRINTPIT_HOSTNAME` | _(vide)_ | Hôte des URI quand la requête n'en fournit pas (vide : nom d'hôte du système) |
 | `PRINTPIT_TLS_CERT`, `PRINTPIT_TLS_KEY` | _(vides)_ | Certificat et clé PEM pour IPPS (vides : certificat auto-signé dans `<DATA>/tls/`) |
+| `PRINTPIT_RENDER_WORKERS` | `2` | Rendus d'aperçus simultanés (entier ≥ 1) |
+| `PRINTPIT_RENDER_TIMEOUT` | `30s` | Délai maximal d'un rendu (durée > 0) ; au-delà, le moteur est tué et le rendu est `failed` |
+| `PRINTPIT_RENDER_MAX_PAGES` | `200` | Pages rendues au plus par travail (entier ≥ 1) |
+| `PRINTPIT_RENDER_DPI` | `150` | Résolution maximale des aperçus PWG/URF et Ghostscript (entier dans [24, 600]) |
 
 Une adresse définie **vide** (ex. `PRINTPIT_LPD_ADDR=`) désactive le service. Un service qui ne peut
 pas écouter (port déjà pris) est signalé dans les logs et dans `/api/v1/services`, sans arrêter
@@ -378,7 +438,8 @@ vérifiée à la construction). Ghostscript et GhostPCL sont distribués par Art
 `MIT AND AGPL-3.0-or-later` (label OCI `org.opencontainers.image.licenses`) ; le texte de licence
 de ghostpdl et ceux des bibliothèques compilées dans `gs` et `gpcl6` (FreeType, libjpeg, libpng,
 zlib, Little CMS, OpenJPEG, jbig2dec, Brotli, polices) sont copiés dans `/opt/ghostpdl/share/licenses/`
-(les images `latest` et `full` contiennent aussi `LICENSE` et `THIRD_PARTY.md` sous `/licenses/`)
+(les images `latest` et `full` contiennent aussi `LICENSE`, `THIRD_PARTY.md` et les textes de
+licence complets des modules Go et paquets npm embarqués sous `/licenses/`)
 et les sources de la version exacte sont au lien ci-dessus (labels `io.printpit.ghostpdl.version` et `io.printpit.ghostpdl.source`).
 
 ## Publication (Docker Hub)
@@ -410,9 +471,10 @@ QEMU : comptez longtemps (le job a un délai de 4 h). Aucune branche n'est jamai
 Les commandes Go passent par `./scripts/go` (Go n'est pas requis sur l'hôte), l'IHM par
 `scripts/build-web`. Avant une pull request : `./scripts/go test ./...`, `./scripts/go vet ./...`,
 `gofmt -l .` (sortie vide) et `scripts/check-licenses`. Toute nouvelle dépendance Go doit avoir une
-licence MIT, BSD-2/3-Clause, Apache-2.0, ISC ou MPL-2.0 ; régénérer ensuite `THIRD_PARTY.md` avec
-`scripts/check-licenses --write`. Les dépendances npm embarquées dans l'IHM sont à ajouter à la main
-à `THIRD_PARTY.md`. Commentaires et messages de commit en français.
+licence MIT, BSD-2/3-Clause, Apache-2.0, ISC ou MPL-2.0 ; régénérer ensuite `THIRD_PARTY.md` et le
+dossier versionné `licenses/` (textes complets copiés dans les images) avec
+`scripts/check-licenses --write`, qui échoue s'il manque un texte. Les dépendances npm embarquées
+dans l'IHM sont à ajouter à la main à `THIRD_PARTY.md` et à `NPM_PACKAGES` dans le script. Commentaires et messages de commit en français.
 
 ## Licence
 
