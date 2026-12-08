@@ -1,5 +1,10 @@
+# Nom du projet compose (sinon déduit du nom du dossier).
+name: printpit
+
 services:
   printpit:
+    # Nom fixe du conteneur (au lieu de « printpit-printpit-1 »).
+    container_name: printpit
     image: printpit:latest
     build:
       context: .
