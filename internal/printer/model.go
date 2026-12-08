@@ -71,7 +71,7 @@ type RawConfig struct {
 	Port    int  `json:"port"`
 }
 
-// ToggleConfig active ou non un protocole (IPP, LPD : utilisés au plan 2).
+// ToggleConfig active ou non un protocole (IPP, LPD).
 type ToggleConfig struct {
 	Enabled bool `json:"enabled"`
 }
@@ -100,7 +100,7 @@ var onceForbidden = []FaultType{FaultMediaEmpty, FaultDoorOpen, FaultPaused}
 type Fault struct {
 	Type      FaultType `json:"type"`
 	DelayMS   int       `json:"delayMs,omitempty"`   // slow
-	IPPStatus string    `json:"ippStatus,omitempty"` // reject (plan 2)
+	IPPStatus string    `json:"ippStatus,omitempty"` // reject
 	Once      bool      `json:"once"`
 }
 

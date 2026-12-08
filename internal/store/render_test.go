@@ -120,7 +120,7 @@ func TestListJobsFilterRenderStatus(t *testing.T) {
 	done.RenderStatus = job.RenderDone
 	require.NoError(t, s.InsertJob(ctx, pending))
 	require.NoError(t, s.InsertJob(ctx, done))
-	// Travail d'avant le plan 3 : pas de renderStatus dans le JSON.
+	// Travail enregistré avant l'ajout des rendus : pas de renderStatus dans le JSON.
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO jobs (id, number, printer, status, language, received_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		"OLD", 99, "p", "completed", "zpl", base.UnixNano(), `{"id":"OLD","printer":"p","status":"completed","language":"zpl","pages":1}`)

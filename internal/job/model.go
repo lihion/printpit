@@ -30,7 +30,7 @@ type Job struct {
 	ID             string            `json:"id"`     // ULID
 	Number         int64             `json:"number"` // entier croissant unique : job-id IPP, numéro LPD
 	PrinterSlug    string            `json:"printer"`
-	Protocol       string            `json:"protocol"` // "raw" (plan 1), "ipp", "ipps", "lpd" (plan 2)
+	Protocol       string            `json:"protocol"` // "raw", "ipp", "ipps", "lpd"
 	ClientAddr     string            `json:"client"`
 	Language       printer.Language  `json:"language"`
 	DeclaredFormat string            `json:"declaredFormat,omitempty"`
