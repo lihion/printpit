@@ -16,6 +16,7 @@ Modules réellement liés à `cmd/printpit` (`go list -deps`), hors bibliothèqu
 <!-- go-modules:begin -->
 | Module | Version | Licence |
 | --- | --- | --- |
+| `github.com/OpenPrinting/goipp` | v1.2.0 | BSD-2-Clause |
 | `github.com/boombuler/barcode` | v1.1.1 | MIT |
 | `github.com/dustin/go-humanize` | v1.1.0 | MIT |
 | `github.com/golang/freetype` | v0.0.0-20170609003504-e2365dfdc4a0 | FTL (double licence FTL ou GPL-2.0+, FTL retenue) |
@@ -26,7 +27,6 @@ Modules réellement liés à `cmd/printpit` (`go list -deps`), hors bibliothèqu
 | `github.com/ingridhq/zebrash` | v1.38.0 | MIT |
 | `github.com/miekg/dns` | v1.1.41 | BSD-3-Clause |
 | `github.com/oklog/ulid/v2` | v2.1.2 | Apache-2.0 |
-| `github.com/OpenPrinting/goipp` | v1.2.0 | BSD-2-Clause |
 | `github.com/remyoudompheng/bigfft` | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause |
 | `golang.org/x/image` | v0.48.0 | BSD-3-Clause |
 | `golang.org/x/net` | v0.0.0-20210423184538-5f58ad60dda6 | BSD-3-Clause |

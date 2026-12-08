@@ -33,6 +33,9 @@
 #    construit sans réseau vers le registre npm et la revue voit les textes.
 # Dépendances sur l'hôte : docker, awk, diff.
 set -eu
+# Tri indépendant de la locale de l'hôte (sinon l'ordre des modules à majuscule,
+# ex. OpenPrinting, diffère entre un poste fr_FR et le runner CI en C.UTF-8).
+export LC_ALL=C
 cd "$(dirname "$0")/.."
 
 MODE=check
