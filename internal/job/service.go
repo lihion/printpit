@@ -14,10 +14,10 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
-	"github.com/printpit/printpit/internal/detect"
-	"github.com/printpit/printpit/internal/events"
-	"github.com/printpit/printpit/internal/printer"
-	"github.com/printpit/printpit/internal/render/pdfinfo"
+	"github.com/lihion/printpit/internal/detect"
+	"github.com/lihion/printpit/internal/events"
+	"github.com/lihion/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/render/pdfinfo"
 )
 
 // Store est la persistance dont le service a besoin (implémentée par internal/store).

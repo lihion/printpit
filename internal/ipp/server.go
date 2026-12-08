@@ -18,9 +18,9 @@ import (
 
 	"github.com/OpenPrinting/goipp"
 
-	"github.com/printpit/printpit/internal/job"
-	"github.com/printpit/printpit/internal/printer"
-	"github.com/printpit/printpit/internal/webui"
+	"github.com/lihion/printpit/internal/job"
+	"github.com/lihion/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/webui"
 )
 
 // JobService regroupe les opérations de job.Service utilisées par le serveur IPP.

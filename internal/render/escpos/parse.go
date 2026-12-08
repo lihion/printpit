@@ -16,7 +16,7 @@ import (
 	"github.com/boombuler/barcode/qr"
 	"golang.org/x/text/encoding/charmap"
 
-	"github.com/printpit/printpit/internal/render"
+	"github.com/lihion/printpit/internal/render"
 )
 
 // Octets de commande.

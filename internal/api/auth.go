@@ -4,7 +4,7 @@ import (
 	"crypto/subtle"
 	"net/http"
 
-	"github.com/printpit/printpit/internal/webui"
+	"github.com/lihion/printpit/internal/webui"
 )
 
 // basicAuth protège tout sauf /api/v1/health et l'icône d'imprimante (lue sans

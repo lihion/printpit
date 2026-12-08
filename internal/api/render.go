@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/printpit/printpit/internal/job"
+	"github.com/lihion/printpit/internal/job"
 )
 
 // render sert l'aperçu PNG d'une page (à partir de 1) selon l'état du rendu.

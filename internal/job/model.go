@@ -4,7 +4,7 @@ package job
 import (
 	"time"
 
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // Status est l'issue d'un travail.

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"image"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/utils"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/utils"
 )
 
 const patternWidth = 5

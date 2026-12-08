@@ -3,8 +3,8 @@ package mdns
 import (
 	"testing"
 
-	"github.com/printpit/printpit/internal/ipp"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/ipp"
+	"github.com/lihion/printpit/internal/printer"
 	"github.com/stretchr/testify/require"
 )
 

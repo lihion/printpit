@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/printpit/printpit/internal/services"
+	"github.com/lihion/printpit/internal/services"
 )
 
 // listServices renvoie l'état des services réseau (ipp, lpd, snmp, mdns).

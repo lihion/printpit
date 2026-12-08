@@ -3,7 +3,7 @@ package raw
 import (
 	"bytes"
 
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // tailMax borne le nombre d'octets gardés d'une lecture à l'autre.

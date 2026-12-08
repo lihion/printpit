@@ -4,11 +4,11 @@ import (
 	"fmt"
 
 	"github.com/ingridhq/gg"
-	"github.com/printpit/printpit/third_party/zebrash/drawers"
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/qrcode"
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/qrcode/encoder"
-	"github.com/printpit/printpit/third_party/zebrash/internal/elements"
-	"github.com/printpit/printpit/third_party/zebrash/internal/images"
+	"github.com/lihion/printpit/third_party/zebrash/drawers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/qrcode"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/qrcode/encoder"
+	"github.com/lihion/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/internal/images"
 )
 
 func NewBarcodeQrDrawer() *ElementDrawer {

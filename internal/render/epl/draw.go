@@ -11,7 +11,7 @@ import (
 	"github.com/boombuler/barcode"
 	"github.com/boombuler/barcode/qr"
 
-	"github.com/printpit/printpit/internal/render"
+	"github.com/lihion/printpit/internal/render"
 )
 
 // op est un élément du tampon d'image, dessiné à l'impression.

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 var zplQueries = [][]byte{[]byte("~HQES"), []byte("~HS"), []byte("~HI")}

@@ -5,7 +5,7 @@ import (
 	"image/color"
 	"math"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/images"
+	"github.com/lihion/printpit/third_party/zebrash/internal/images"
 )
 
 func (resBits *BitList) ToImageWithBarsRatio(width, height int, widthRatio float64) image.Image {

@@ -10,7 +10,7 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
-	"github.com/printpit/printpit/internal/events"
+	"github.com/lihion/printpit/internal/events"
 )
 
 var (

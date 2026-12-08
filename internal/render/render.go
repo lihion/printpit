@@ -9,8 +9,8 @@ import (
 	"io"
 	"sync"
 
-	"github.com/printpit/printpit/internal/job"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/job"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // ErrMaxPages est renvoyée par l'Emitter au-delà de QueueOptions.MaxPages : le

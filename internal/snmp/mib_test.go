@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // officePrinter retourne le preset office-a4 complété (slug, UUID, emplacement).

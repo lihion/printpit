@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/printpit/printpit/internal/job"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/job"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // textRenderer déclare le texte rendable et ignore les mises en file.

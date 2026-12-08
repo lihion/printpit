@@ -9,10 +9,10 @@ import (
 	"io"
 	"math"
 
-	"github.com/printpit/printpit/third_party/zebrash"
-	"github.com/printpit/printpit/third_party/zebrash/drawers"
+	"github.com/lihion/printpit/third_party/zebrash"
+	"github.com/lihion/printpit/third_party/zebrash/drawers"
 
-	"github.com/printpit/printpit/internal/render"
+	"github.com/lihion/printpit/internal/render"
 )
 
 // chunkSize : taille indicative des blocs analysés d'un coup.

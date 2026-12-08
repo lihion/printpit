@@ -3,8 +3,8 @@ package datamatrix
 import (
 	"fmt"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/datamatrix/encoder"
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/utils"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/datamatrix/encoder"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/utils"
 )
 
 func Encode(contents string, width, height int, opts encoder.Options) (*utils.BitMatrix, error) {

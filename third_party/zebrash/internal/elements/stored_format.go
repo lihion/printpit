@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/encodings"
+	"github.com/lihion/printpit/third_party/zebrash/internal/encodings"
 )
 
 type StoredFormat struct {

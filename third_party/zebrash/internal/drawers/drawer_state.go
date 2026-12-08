@@ -1,6 +1,6 @@
 package drawers
 
-import "github.com/printpit/printpit/third_party/zebrash/internal/elements"
+import "github.com/lihion/printpit/third_party/zebrash/internal/elements"
 
 type DrawerState struct {
 	AutoPosX float64

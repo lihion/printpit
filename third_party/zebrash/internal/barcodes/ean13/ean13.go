@@ -4,8 +4,8 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/utils"
-	"github.com/printpit/printpit/third_party/zebrash/internal/images"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/utils"
+	"github.com/lihion/printpit/third_party/zebrash/internal/images"
 )
 
 type ean13 struct {

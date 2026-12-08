@@ -1,4 +1,4 @@
-module github.com/printpit/printpit
+module github.com/lihion/printpit
 
 go 1.26.0
 

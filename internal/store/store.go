@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"sync"
 
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/printer"
 	_ "modernc.org/sqlite" // pilote SQLite en Go pur (sans CGO)
 )
 

@@ -4,9 +4,9 @@ import (
 	"fmt"
 
 	"github.com/ingridhq/gg"
-	"github.com/printpit/printpit/third_party/zebrash/drawers"
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/pdf417"
-	"github.com/printpit/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/drawers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/pdf417"
+	"github.com/lihion/printpit/third_party/zebrash/internal/elements"
 )
 
 func NewBarcodePdf417Drawer() *ElementDrawer {

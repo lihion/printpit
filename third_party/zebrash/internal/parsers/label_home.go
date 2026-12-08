@@ -3,7 +3,7 @@ package parsers
 import (
 	"strconv"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/printers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/printers"
 )
 
 func NewLabelHomeParser() *CommandParser {

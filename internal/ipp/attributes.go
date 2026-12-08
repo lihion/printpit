@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/OpenPrinting/goipp"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // PrinterInfo regroupe le profil et l'état dynamique nécessaires aux attributs.

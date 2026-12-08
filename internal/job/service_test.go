@@ -14,10 +14,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/printpit/printpit/internal/events"
-	"github.com/printpit/printpit/internal/job"
-	"github.com/printpit/printpit/internal/printer"
-	"github.com/printpit/printpit/internal/store"
+	"github.com/lihion/printpit/internal/events"
+	"github.com/lihion/printpit/internal/job"
+	"github.com/lihion/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/store"
 )
 
 // fakePrinters est un PrinterLookup minimal qui garde le callback de levée de panne.

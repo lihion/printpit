@@ -1,6 +1,6 @@
 package render
 
-import "github.com/printpit/printpit/internal/printer"
+import "github.com/lihion/printpit/internal/printer"
 
 const (
 	// MaxInput plafonne la taille d'un document lu en mémoire pour l'aperçu

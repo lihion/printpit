@@ -4,7 +4,7 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/images"
+	"github.com/lihion/printpit/third_party/zebrash/internal/images"
 )
 
 type code128 struct {

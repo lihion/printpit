@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/golang/freetype/truetype"
-	"github.com/printpit/printpit/third_party/zebrash/internal/hex"
-	"github.com/printpit/printpit/third_party/zebrash/internal/printers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/hex"
+	"github.com/lihion/printpit/third_party/zebrash/internal/printers"
 )
 
 func NewDownloadUnboundedTtfParser() *CommandParser {

@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/printpit/printpit/internal/render"
+	"github.com/lihion/printpit/internal/render"
 )
 
 const (

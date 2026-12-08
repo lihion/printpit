@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/utils"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/utils"
 )
 
 type encodedNumber struct {

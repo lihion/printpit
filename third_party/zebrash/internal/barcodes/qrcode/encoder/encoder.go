@@ -5,7 +5,7 @@ import (
 	"math"
 	"unicode/utf8"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/utils"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/utils"
 	textencoding "golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/unicode"
 )

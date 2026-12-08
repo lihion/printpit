@@ -6,8 +6,8 @@ import (
 
 	"github.com/ingridhq/gg"
 	"github.com/ingridhq/maxicode"
-	"github.com/printpit/printpit/third_party/zebrash/drawers"
-	"github.com/printpit/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/drawers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/elements"
 )
 
 func NewMaxicodeDrawer() *ElementDrawer {

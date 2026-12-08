@@ -2,7 +2,7 @@ package printers
 
 import (
 	"github.com/golang/freetype/truetype"
-	"github.com/printpit/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/internal/elements"
 )
 
 type VirtualPrinter struct {

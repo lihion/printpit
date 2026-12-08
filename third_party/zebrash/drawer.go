@@ -6,10 +6,10 @@ import (
 	"math"
 
 	"github.com/ingridhq/gg"
-	"github.com/printpit/printpit/third_party/zebrash/drawers"
-	"github.com/printpit/printpit/third_party/zebrash/elements"
-	drawers_internal "github.com/printpit/printpit/third_party/zebrash/internal/drawers"
-	"github.com/printpit/printpit/third_party/zebrash/internal/images"
+	"github.com/lihion/printpit/third_party/zebrash/drawers"
+	"github.com/lihion/printpit/third_party/zebrash/elements"
+	drawers_internal "github.com/lihion/printpit/third_party/zebrash/internal/drawers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/images"
 )
 
 type reversePrintable interface {

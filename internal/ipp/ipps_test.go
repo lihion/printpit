@@ -11,9 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/printpit/printpit/internal/job"
-	"github.com/printpit/printpit/internal/printer"
-	"github.com/printpit/printpit/internal/tlsmux"
+	"github.com/lihion/printpit/internal/job"
+	"github.com/lihion/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/tlsmux"
 )
 
 // Panne offline sur IPPS (listener tlsmux) : le client voit une erreur de

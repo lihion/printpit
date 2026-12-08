@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/printpit/printpit/internal/render"
+	"github.com/lihion/printpit/internal/render"
 )
 
 // blackBounds renvoie le rectangle englobant des pixels noirs de img.

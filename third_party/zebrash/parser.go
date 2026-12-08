@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/printpit/printpit/third_party/zebrash/elements"
-	elements_internal "github.com/printpit/printpit/third_party/zebrash/internal/elements"
-	"github.com/printpit/printpit/third_party/zebrash/internal/parsers"
-	"github.com/printpit/printpit/third_party/zebrash/internal/printers"
+	"github.com/lihion/printpit/third_party/zebrash/elements"
+	elements_internal "github.com/lihion/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/internal/parsers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/printers"
 )
 
 type Parser struct {

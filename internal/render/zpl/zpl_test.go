@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/printpit/printpit/internal/printer"
-	"github.com/printpit/printpit/internal/render"
+	"github.com/lihion/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/render"
 )
 
 // collector recueille les PNG émis par le moteur.

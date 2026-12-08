@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/printpit/printpit/internal/printer"
-	"github.com/printpit/printpit/internal/raw"
+	"github.com/lihion/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/raw"
 )
 
 // printerView aplatit l'imprimante (struct embarquée) et ajoute l'état du listener.

@@ -4,9 +4,9 @@ import (
 	"image"
 
 	"github.com/ingridhq/gg"
-	"github.com/printpit/printpit/third_party/zebrash/drawers"
-	"github.com/printpit/printpit/third_party/zebrash/internal/elements"
-	"github.com/printpit/printpit/third_party/zebrash/internal/images"
+	"github.com/lihion/printpit/third_party/zebrash/drawers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/internal/images"
 )
 
 type ElementDrawer struct {

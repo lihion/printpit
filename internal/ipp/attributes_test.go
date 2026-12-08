@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/OpenPrinting/goipp"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/printer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

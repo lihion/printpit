@@ -6,7 +6,7 @@ import (
 
 	"github.com/boombuler/barcode"
 
-	"github.com/printpit/printpit/internal/render"
+	"github.com/lihion/printpit/internal/render"
 )
 
 const (

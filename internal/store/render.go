@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/printpit/printpit/internal/job"
+	"github.com/lihion/printpit/internal/job"
 )
 
 // renderDir renvoie jobs/<id>/render, répertoire des aperçus PNG du travail.

@@ -14,8 +14,8 @@ import (
 
 	"github.com/OpenPrinting/goipp"
 
-	"github.com/printpit/printpit/internal/job"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/job"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // defaultPendingTTL est la durée sans activité après laquelle un travail créé

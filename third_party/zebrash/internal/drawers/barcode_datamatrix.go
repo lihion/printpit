@@ -5,11 +5,11 @@ import (
 	"strings"
 
 	"github.com/ingridhq/gg"
-	"github.com/printpit/printpit/third_party/zebrash/drawers"
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/datamatrix"
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/datamatrix/encoder"
-	"github.com/printpit/printpit/third_party/zebrash/internal/elements"
-	"github.com/printpit/printpit/third_party/zebrash/internal/images"
+	"github.com/lihion/printpit/third_party/zebrash/drawers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/datamatrix"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/datamatrix/encoder"
+	"github.com/lihion/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/internal/images"
 )
 
 func NewBarcodeDatamatrixDrawer() *ElementDrawer {

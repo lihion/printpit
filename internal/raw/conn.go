@@ -9,9 +9,9 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/printpit/printpit/internal/detect"
-	"github.com/printpit/printpit/internal/job"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/detect"
+	"github.com/lihion/printpit/internal/job"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 const (

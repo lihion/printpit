@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/printpit/printpit/internal/events"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/events"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // reconcileInterval est la période de réconciliation de secours (en plus des événements).

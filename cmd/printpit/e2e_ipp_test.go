@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/printpit/printpit/internal/config"
+	"github.com/lihion/printpit/internal/config"
 )
 
 // startApp lance run() avec un profil office-a4 « bureau » (IPP actif, RAW coupé).

@@ -5,9 +5,9 @@ import (
 	"regexp"
 
 	"github.com/ingridhq/gg"
-	"github.com/printpit/printpit/third_party/zebrash/drawers"
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/twooffive"
-	"github.com/printpit/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/drawers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/twooffive"
+	"github.com/lihion/printpit/third_party/zebrash/internal/elements"
 )
 
 var digitsOnly = regexp.MustCompile(`[^0-9]+`)

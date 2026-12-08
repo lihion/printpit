@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/printpit/printpit/internal/job"
+	"github.com/lihion/printpit/internal/job"
 )
 
 // jobDir valide l'identifiant (anti traversée de chemin) et renvoie le répertoire du travail.

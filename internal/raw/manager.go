@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/printpit/printpit/internal/events"
-	"github.com/printpit/printpit/internal/job"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/events"
+	"github.com/lihion/printpit/internal/job"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // ListenerStatus décrit l'état du listener d'une imprimante.

@@ -3,7 +3,7 @@ package parsers
 import (
 	"cmp"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/printers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/printers"
 )
 
 func NewRecallFormatParser() *CommandParser {

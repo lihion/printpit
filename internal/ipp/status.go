@@ -4,7 +4,7 @@ package ipp
 
 import (
 	"github.com/OpenPrinting/goipp"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // États d'imprimante IPP (printer-state).

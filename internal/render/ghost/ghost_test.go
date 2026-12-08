@@ -18,8 +18,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/printpit/printpit/internal/render"
-	"github.com/printpit/printpit/internal/render/ghost"
+	"github.com/lihion/printpit/internal/render"
+	"github.com/lihion/printpit/internal/render/ghost"
 )
 
 // collector est un Emitter qui mémorise les pages PNG reçues.

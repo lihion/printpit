@@ -1,6 +1,6 @@
 package raw
 
-import "github.com/printpit/printpit/internal/printer"
+import "github.com/lihion/printpit/internal/printer"
 
 // escposPrefixes : débuts de requêtes ESC/POS pouvant être coupés entre deux lectures.
 var escposPrefixes = [][]byte{{0x10, 0x04, 0x00}, {0x1d, 0x61, 0x00}}

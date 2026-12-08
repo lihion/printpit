@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/printpit/printpit/internal/events"
-	"github.com/printpit/printpit/internal/printer"
-	"github.com/printpit/printpit/internal/store"
+	"github.com/lihion/printpit/internal/events"
+	"github.com/lihion/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/store"
 	"github.com/stretchr/testify/require"
 )
 

@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // SavePrinter insère ou remplace l'imprimante (upsert par slug).

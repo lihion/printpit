@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/printpit/printpit/internal/job"
+	"github.com/lihion/printpit/internal/job"
 )
 
 func readPage(t *testing.T, s *Store, id string, n int) string {

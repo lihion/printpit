@@ -12,9 +12,9 @@ import (
 
 	"github.com/OpenPrinting/goipp"
 
-	"github.com/printpit/printpit/internal/job"
-	"github.com/printpit/printpit/internal/printer"
-	"github.com/printpit/printpit/internal/store"
+	"github.com/lihion/printpit/internal/job"
+	"github.com/lihion/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/store"
 )
 
 // États de travail IPP (job-state).

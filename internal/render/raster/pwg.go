@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/printpit/printpit/internal/render"
+	"github.com/lihion/printpit/internal/render"
 )
 
 // Format PWG Raster (PWG 5102.4-2012, § 4.3) : synchronisation « RaS2 », puis

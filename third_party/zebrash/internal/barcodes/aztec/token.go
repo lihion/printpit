@@ -3,7 +3,7 @@ package aztec
 import (
 	"fmt"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/utils"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/utils"
 )
 
 type token interface {

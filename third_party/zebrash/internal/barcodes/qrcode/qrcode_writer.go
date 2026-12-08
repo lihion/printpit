@@ -3,8 +3,8 @@ package qrcode
 import (
 	"fmt"
 
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/qrcode/encoder"
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/utils"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/qrcode/encoder"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/utils"
 )
 
 func Encode(contents string, width, height int, errorCorrectionLevel encoder.ErrorCorrectionLevel, opts encoder.Options) (*utils.BitMatrix, error) {

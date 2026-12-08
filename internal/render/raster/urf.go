@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/printpit/printpit/internal/render"
+	"github.com/lihion/printpit/internal/render"
 )
 
 // Format Apple URF (« UNIRAST »), tel que décrit par libcupsfilters

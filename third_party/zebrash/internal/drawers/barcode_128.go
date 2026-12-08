@@ -10,9 +10,9 @@ import (
 
 	"github.com/golang/freetype/truetype"
 	"github.com/ingridhq/gg"
-	"github.com/printpit/printpit/third_party/zebrash/drawers"
-	"github.com/printpit/printpit/third_party/zebrash/internal/barcodes/code128"
-	"github.com/printpit/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/drawers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/barcodes/code128"
+	"github.com/lihion/printpit/third_party/zebrash/internal/elements"
 )
 
 var (

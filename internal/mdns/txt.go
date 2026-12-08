@@ -4,8 +4,8 @@ package mdns
 import (
 	"strings"
 
-	"github.com/printpit/printpit/internal/ipp"
-	"github.com/printpit/printpit/internal/printer"
+	"github.com/lihion/printpit/internal/ipp"
+	"github.com/lihion/printpit/internal/printer"
 )
 
 // IPPTXT construit les enregistrements TXT d'une imprimante IPP ; tls ajoute

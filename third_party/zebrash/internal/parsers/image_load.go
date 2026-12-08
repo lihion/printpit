@@ -1,8 +1,8 @@
 package parsers
 
 import (
-	"github.com/printpit/printpit/third_party/zebrash/internal/elements"
-	"github.com/printpit/printpit/third_party/zebrash/internal/printers"
+	"github.com/lihion/printpit/third_party/zebrash/internal/elements"
+	"github.com/lihion/printpit/third_party/zebrash/internal/printers"
 )
 
 func NewImageLoadParser() *CommandParser {
