@@ -1,6 +1,6 @@
 # Printpit
 
-[![CI](https://github.com/printpit/printpit/actions/workflows/ci.yml/badge.svg)](https://github.com/printpit/printpit/actions/workflows/ci.yml)
+[![CI](https://github.com/lihion/printpit/actions/workflows/ci.yml/badge.svg)](https://github.com/lihion/printpit/actions/workflows/ci.yml)
 
 Printpit est une imprimante virtuelle qui capture les travaux d'impression, à la manière de
 [Mailpit](https://mailpit.axllent.org/) pour les e-mails. Votre application imprime vers Printpit
@@ -45,7 +45,7 @@ Fonctionnalités :
 ## Démarrage rapide
 
 ```sh
-git clone https://github.com/printpit/printpit.git && cd printpit
+git clone https://github.com/lihion/printpit.git && cd printpit
 docker compose up -d --build
 ```
 

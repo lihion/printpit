@@ -130,7 +130,7 @@ ENTRYPOINT ["/printpit"]
 LABEL org.opencontainers.image.title="printpit" \
       org.opencontainers.image.description="Imprimantes virtuelles pour capturer et inspecter des travaux d'impression (avec Ghostscript et GhostPCL)" \
       org.opencontainers.image.licenses="MIT AND AGPL-3.0-or-later" \
-      org.opencontainers.image.source="https://github.com/printpit/printpit" \
+      org.opencontainers.image.source="https://github.com/lihion/printpit" \
       io.printpit.ghostpdl.version="${GHOSTPDL_VERSION}" \
       io.printpit.ghostpdl.source="https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/${GHOSTPDL_TAG}/ghostpdl-${GHOSTPDL_VERSION}.tar.gz"
 
@@ -156,4 +156,4 @@ ENTRYPOINT ["/printpit"]
 LABEL org.opencontainers.image.title="printpit" \
       org.opencontainers.image.description="Imprimantes virtuelles pour capturer et inspecter des travaux d'impression" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.source="https://github.com/printpit/printpit"
+      org.opencontainers.image.source="https://github.com/lihion/printpit"
