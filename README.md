@@ -58,8 +58,7 @@ imprimantes (voir `printpit.example.yaml`) :
 | Epson TM-T88 80 mm (tickets ESC/POS) | `ticket-80` | RAW, port 9101 |
 | « Bureau A4 » (bureautique couleur recto-verso) | `bureau` | IPP/IPPS (631), LPD (515), RAW (9102) |
 
-Les postes du réseau local découvrent « Bureau A4 » d'eux-mêmes (voir [Découverte](#découverte-mdns--dns-sd)
-et la recette pas à pas dans [`docs/recette.md`](docs/recette.md)).
+Les postes du réseau local découvrent « Bureau A4 » d'eux-mêmes (voir [Découverte](#découverte-mdns--dns-sd)).
 
 Envoyer une étiquette de test :
 
