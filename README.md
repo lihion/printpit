@@ -39,7 +39,7 @@ Fonctionnalités :
 - [Configuration](#configuration) · [Ports](#ports) · [Protocoles réseau](#protocoles-réseau) ·
   [Découverte](#découverte-mdns--dns-sd) · [Sécurité](#sécurité)
 - [Joindre Printpit depuis une autre stack Docker](#joindre-printpit-depuis-une-autre-stack-docker)
-- [Images](#images) · [Publication](#publication-docker-hub) · [Contribution](#contribution) ·
+- [Images](#images) · [Contribution](#contribution) ·
   [Licence](#licence)
 
 ## Démarrage rapide
@@ -1130,7 +1130,6 @@ quand `gs` et `gpcl6` sont présents).
 ```sh
 docker build -t printpit:latest .                 # cible par défaut
 docker build --target full -t printpit:full .     # compile Ghostscript et GhostPCL (quelques minutes)
-scripts/test-full                                 # recette de l'image full
 ```
 
 Construire une version étiquetée : `docker build --target latest --build-arg VERSION=1.0.0 -t printpit:1.0.0 .`
@@ -1146,30 +1145,6 @@ zlib, Little CMS, OpenJPEG, jbig2dec, Brotli, polices) sont copiés dans `/opt/g
 (les images `latest` et `full` contiennent aussi `LICENSE`, `THIRD_PARTY.md` et les textes de
 licence complets des modules Go et paquets npm embarqués sous `/licenses/`)
 et les sources de la version exacte sont au lien ci-dessus (labels `io.printpit.ghostpdl.version` et `io.printpit.ghostpdl.source`).
-
-## Publication (Docker Hub)
-
-La CI (`.github/workflows/ci.yml`, sur chaque push et pull request) lance les tests Go et de l'IHM,
-le contrôle des licences, la construction des images `latest` (taille < 25 Mio) et `full`
-(`scripts/test-full`) et la conformité IPP (`ipp://` et `ipps://`). Elle ne publie rien.
-
-La publication est une décision de l'utilisateur ; rien n'est publié tant que vous ne l'avez pas
-déclenchée. Le workflow `.github/workflows/release.yml` ne s'exécute que sur un tag `v*` et seulement
-si les secrets existent (sinon il se contente de signaler qu'il saute la publication) :
-
-1. Sur Docker Hub, créer un jeton d'accès (Account settings → Personal access tokens) et le dépôt
-   cible.
-2. Dans GitHub : Settings → Secrets and variables → Actions → créer les secrets
-   `DOCKERHUB_USERNAME` et `DOCKERHUB_TOKEN`.
-3. Le nom d'image par défaut, `printpit/printpit`, est un exemple : **remplacez-le par votre propre
-   espace de noms Docker Hub** en créant la variable de dépôt `DOCKERHUB_IMAGE` (par exemple
-   `monespace/printpit`) au même endroit (onglet Variables).
-4. Pousser un tag : `git tag v1.0.0 && git push origin v1.0.0`.
-
-Le workflow construit pour `linux/amd64` et `linux/arm64` et publie `<image>:1.0.0`, `<image>:latest`,
-`<image>:1.0.0-full` et `<image>:full` (une préversion, tag contenant `-` comme `v1.0.0-rc1`, ne pousse ni
-`:latest` ni `:full`). La publication attend la réussite de la CI. Le build arm64 de `full` compile ghostpdl sous
-QEMU : comptez longtemps (le job a un délai de 4 h). Aucune branche n'est jamais poussée par la CI.
 
 ## Contribution
 
